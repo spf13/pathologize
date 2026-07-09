@@ -44,22 +44,19 @@ package pathologize
 
 import (
 	stdpath "path"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
 const (
-	characterFilter      = `[\x00-\x1F\\/:*?"<>|@!]` // some fat systems don't like @ and ! in filenames
 	dosReservedNames     = "CON PRN AUX NUL CLOCK$ CONFIG$ SCREEN$ $IDLE$ COM0 COM1 COM2 COM3 COM4 COM5 COM6 COM7 COM8 COM9 LPT0 LPT1 LPT2 LPT3 LPT4 LPT5 LPT6 LPT7 LPT8 LPT9"
 	windowsReservedNames = "$Mft $MftMirr $LogFile $Volume $AttrDef $Bitmap $Boot $BadClus $Secure $Upcase $Extend $Quota $ObjId $Reparse"
 	defaultName          = "file"
+	maxLength            = 255
 )
 
 var (
-	CharacterFilterRegex = regexp.MustCompile(characterFilter)
-	maxLength            = 255
-	reservedNames        = strings.Split(dosReservedNames+" "+windowsReservedNames, " ")
+	reservedNames = strings.Split(dosReservedNames+" "+windowsReservedNames, " ")
 )
 
 // pathSeparator is the separator CleanPath and Join use to join

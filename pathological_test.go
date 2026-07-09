@@ -283,32 +283,6 @@ func Test_removeInvalidCharacters(t *testing.T) {
 		})
 	}
 }
-func Test_characterFilter(t *testing.T) {
-	tests := []struct {
-		name     string
-		filename string
-		want     string
-	}{
-		{"empty", "", ""},
-		{"valid characters", "filename", "filename"},
-		{"invalid characters", "file:name", "filename"},
-		{"multiple invalid characters", "file:name*with?invalid|chars", "filenamewithinvalidchars"},
-		{"leading invalid characters", ":*?<>|filename", "filename"},
-		{"trailing invalid characters", "filename:*?<>|", "filename"},
-		{"mixed valid and invalid characters", "file:name*with?valid|chars", "filenamewithvalidchars"},
-		{"only invalid characters", ":*?<>|", ""},
-		{"invalid characters with spaces", "file name*with?invalid|chars", "file namewithinvalidchars"},
-		{"invalid characters with unicode", "file👍name*with?invalid|chars", "file👍namewithinvalidchars"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := CharacterFilterRegex.ReplaceAllString(tt.filename, ""); got != tt.want {
-				t.Errorf("characterFilter() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func BenchmarkClean(b *testing.B) {
 	cases := []string{
 		"simple.txt",
