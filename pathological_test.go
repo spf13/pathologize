@@ -20,14 +20,14 @@ func Test_truncateFilename(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := truncateFilename(tt.file); got != tt.want {
-				t.Errorf("truncateFilename() = %v, want %v", got, tt.want)
+			if got := truncate(tt.file); got != tt.want {
+				t.Errorf("truncate() = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func Test_removeSurroundingSpaces(t *testing.T) {
+func Test_trimName(t *testing.T) {
 	tests := []struct {
 		name string
 		file string
@@ -42,38 +42,17 @@ func Test_removeSurroundingSpaces(t *testing.T) {
 		{"multiple", "  foo  ", "foo"},
 		{"multiple2", "  foo  bar  ", "foo  bar"},
 		{"multiple3", "  foo  bar  baz  ", "foo  bar  baz"},
-		{"multiple4", "  foo  bar  baz  qux  ", "foo  bar  baz  qux"},
-		{"multiple5", "  foo  bar  baz  qux  quux  ", "foo  bar  baz  qux  quux"},
+		{"trailing dot", "foo.", "foo"},
+		{"multiple dots", "foo...", "foo"},
+		{"leading dot kept", ".foo", ".foo"},
+		{"dot space mix", ".foo . ", ".foo"},
+		{"unicode space hiding dot", "foo.\u00a0", "foo"},
+		{"unicode leading space", "\u2002foo", "foo"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := removeLeadingSpaces(tt.file); got != tt.want {
-				t.Errorf("removeSurroundingSpaces() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_removeTrailingDots(t *testing.T) {
-	tests := []struct {
-		name     string
-		filename string
-		want     string
-	}{
-		{"empty", "", ""},
-		{"short", "foo", "foo"},
-		{"long", "foo.bar.baz", "foo.bar.baz"},
-		{"trailing", "foo.", "foo"},
-		{"multiple", "foo..", "foo"},
-		{"multiple2", "foo...", "foo"},
-		{"leading", ".foo", ".foo"},
-		{"both", ".foo.", ".foo"},
-		{"space dot space", ".foo . ", ".foo"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := removeTrailing(tt.filename); got != tt.want {
-				t.Errorf("removeTrailingDots() = %v, want %v", got, tt.want)
+			if got := trimName(tt.file); got != tt.want {
+				t.Errorf("trimName(%q) = %q, want %q", tt.file, got, tt.want)
 			}
 		})
 	}
@@ -114,8 +93,8 @@ func Test_removeReservedNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := removeReservedNames(tt.filename); got != tt.want {
-				t.Errorf("removeReservedNames() = %v, want %v", got, tt.want)
+			if got := defuseReservedName(tt.filename); got != tt.want {
+				t.Errorf("defuseReservedName() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -156,11 +135,19 @@ func Test_CleanFilename(t *testing.T) {
 		},
 		// "日" is 3 bytes; 85×3=255 — truncation must land on a rune boundary, not split mid-sequence.
 		{"long unicode", strings.Repeat("日", 100), strings.Repeat("日", 85)},
+		// reserved-name fixup must not push the result over 255 bytes.
+		{"reserved fixup at length limit", "CON." + strings.Repeat("x", 251), "CON_." + strings.Repeat("x", 250)},
+		// Unicode whitespace must not hide a trailing dot from the trim.
+		{"unicode space hiding trailing dot", "foo.\u00a0", "foo"},
+		// invalid UTF-8 is replaced with U+FFFD on every path, not passed through.
+		{"invalid utf8 alone", "\xff", "\uFFFD"},
+		{"invalid utf8 with invalid char", "\xff:", "\uFFFD"},
+		{"invalid utf8 embedded", "a\xffb.txt", "a\uFFFDb.txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := Clean(tt.filename); got != tt.want {
-				t.Errorf("removeReservedNames() = %v, want %v", got, tt.want)
+				t.Errorf("Clean(%q) = %q, want %q", tt.filename, got, tt.want)
 			}
 		})
 	}
@@ -277,8 +264,8 @@ func Test_removeInvalidCharacters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := removeInvalidCharacters(tt.filename); got != tt.want {
-				t.Errorf("removeInvalidCharacters() = %v, want %v", got, tt.want)
+			if got := removeInvalidRunes(tt.filename); got != tt.want {
+				t.Errorf("removeInvalidRunes() = %v, want %v", got, tt.want)
 			}
 		})
 	}

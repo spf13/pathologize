@@ -45,6 +45,7 @@ package pathologize
 import (
 	stdpath "path"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -176,38 +177,61 @@ func IsClean(filename string) bool {
 
 // Clean returns a version of filename that is safe to use on every modern
 // operating and file system. It strips characters that are invalid on any
-// modern OS, trims leading/trailing whitespace and trailing dots, truncates
-// to the maximum length, and defuses reserved device names (CON, NUL, COM1,
-// ...) by appending an underscore. If nothing usable remains, it returns a
-// default name so the result is never empty.
+// modern OS, replaces invalid UTF-8 sequences with U+FFFD, trims
+// leading/trailing whitespace and trailing dots, truncates to the maximum
+// length, and defuses reserved device names (CON, NUL, COM1, ...) by
+// appending an underscore. If nothing usable remains, it returns a default
+// name so the result is never empty.
+//
+// Clean is idempotent: its result is always itself clean, so
+// IsClean(Clean(x)) is true for any x. The result is always valid UTF-8,
+// never empty, and never longer than 255 bytes.
 //
 // Clean operates on a single path component. To clean a full path while
 // preserving its directory structure, use [CleanPath].
 func Clean(filename string) string {
-	filename = removeInvalidCharacters(filename)
-	filename = truncateFilename(filename) // must happen before semantic checks
-	filename = removeTrailing(filename)
-	filename = removeLeadingSpaces(filename)
-	filename = removeReservedNames(filename)
-	filename = removeReservedWithExtension(filename)
-	return filenameNotBlank(filename)
-}
-
-func filenameNotBlank(filename string) string {
+	// A single pass can expose a problem an earlier step already checked
+	// for: truncation can expose trailing whitespace, and defusing a
+	// reserved name appends a byte that can push the name over the length
+	// limit. Run the pipeline to a fixpoint so the advertised invariants
+	// hold unconditionally. This terminates: only the reserved-name fixup
+	// grows the name, and it disables itself by making the name no longer
+	// reserved. Already-clean names cost one pass.
+	for {
+		cleaned := cleanOnce(filename)
+		if cleaned == filename {
+			break
+		}
+		filename = cleaned
+	}
 	if filename == "" {
 		return defaultName
 	}
 	return filename
 }
 
-func removeReservedWithExtension(filename string) string {
-	basefilename := filenameWithoutExtension(filename)
-	// Trim trailing whitespace and dots from the base before checking — e.g. "CON .txt"
-	// splits into base "CON " which would not otherwise match any reserved name.
-	trimmedBase := strings.TrimRight(basefilename, ".\t\n\f\r ")
-	newfilename := removeReservedNames(trimmedBase)
-	if trimmedBase != newfilename {
-		return newfilename + filename[len(basefilename):]
+// cleanOnce runs one pass of the cleaning pipeline. Order matters:
+// truncation must precede the semantic checks so they see the name that
+// will actually be used.
+func cleanOnce(filename string) string {
+	filename = removeInvalidRunes(filename)
+	filename = truncate(filename)
+	filename = trimName(filename)
+	filename = defuseReservedName(filename)
+	filename = defuseReservedBase(filename)
+	return filename
+}
+
+// defuseReservedBase defuses a reserved name that appears as the base of a
+// filename with an extension, e.g. "CON.txt" or "CON .txt".
+func defuseReservedBase(filename string) string {
+	base := filenameWithoutExtension(filename)
+	// Trim the base before checking — e.g. "CON .txt" splits into base
+	// "CON " which would not otherwise match any reserved name.
+	trimmed := trimName(base)
+	defused := defuseReservedName(trimmed)
+	if defused != trimmed {
+		return defused + filename[len(base):]
 	}
 	return filename
 }
@@ -223,17 +247,22 @@ func isInvalidCharacter(r rune) bool {
 	return false
 }
 
-// removeInvalidCharacters strips characters not allowed in filenames.
-func removeInvalidCharacters(filename string) string {
-	if strings.IndexFunc(filename, isInvalidCharacter) < 0 {
+// removeInvalidRunes strips characters not allowed in filenames and
+// replaces invalid UTF-8 sequences with U+FFFD, so the result is always
+// valid UTF-8 (Windows and APFS require valid Unicode names).
+func removeInvalidRunes(filename string) string {
+	if utf8.ValidString(filename) && strings.IndexFunc(filename, isInvalidCharacter) < 0 {
 		return filename
 	}
-	return strings.Map(func(r rune) rune {
+	var b strings.Builder
+	b.Grow(len(filename))
+	for _, r := range filename {
 		if isInvalidCharacter(r) {
-			return -1
+			continue
 		}
-		return r
-	}, filename)
+		b.WriteRune(r) // invalid bytes decode as utf8.RuneError and are written as U+FFFD
+	}
+	return b.String()
 }
 
 func filenameWithoutExtension(filename string) string {
@@ -243,7 +272,9 @@ func filenameWithoutExtension(filename string) string {
 	return filename
 }
 
-func removeReservedNames(filename string) string {
+// defuseReservedName appends an underscore to a name that exactly matches
+// a reserved device name (case-insensitively), making it unreserved.
+func defuseReservedName(filename string) string {
 	for _, reservedName := range reservedNames {
 		if strings.EqualFold(filename, reservedName) {
 			return reservedName + "_"
@@ -252,15 +283,20 @@ func removeReservedNames(filename string) string {
 	return filename
 }
 
-func removeTrailing(filename string) string {
-	return strings.TrimRight(filename, ".\t\n\f\r ")
+// trimName removes leading whitespace and trailing whitespace and dots,
+// using one Unicode-aware definition of whitespace so no whitespace
+// character can hide a trailing dot from the trim (Windows strips or
+// rejects trailing dots and spaces).
+func trimName(filename string) string {
+	filename = strings.TrimLeftFunc(filename, unicode.IsSpace)
+	return strings.TrimRightFunc(filename, func(r rune) bool {
+		return r == '.' || unicode.IsSpace(r)
+	})
 }
 
-func removeLeadingSpaces(filename string) string {
-	return strings.TrimSpace(filename)
-}
-
-func truncateFilename(filename string) string {
+// truncate shortens a name to maxLength bytes without splitting a
+// multi-byte UTF-8 sequence.
+func truncate(filename string) string {
 	if len(filename) <= maxLength {
 		return filename
 	}
