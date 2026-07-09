@@ -90,6 +90,12 @@ func Test_removeReservedNames(t *testing.T) {
 		{"reserved21", "LPT8", "LPT8_"},
 		{"reserved22", "LPT9", "LPT9_"},
 		{"windows reserved", "$Mft", "$Mft_"},
+		{"superscript com1", "COM¹", "COM¹_"},
+		{"superscript com2", "COM²", "COM²_"},
+		{"superscript com3", "COM³", "COM³_"},
+		{"superscript lpt1", "LPT¹", "LPT¹_"},
+		{"superscript lpt2", "LPT²", "LPT²_"},
+		{"superscript lpt3", "LPT³", "LPT³_"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,6 +130,7 @@ func Test_CleanFilename(t *testing.T) {
 		{"reserved with space before extension", "CON .txt", "CON_.txt"},
 		{"reserved with tab before extension", "CON\t.txt", "CON_.txt"},
 		{"reserved with space before multiple extensions", "CON .tar.gz", "CON_.tar.gz"},
+		{"superscript reserved with extension", "COM¹.txt", "COM¹_.txt"},
 		{"leading dot", ".hidden", ".hidden"},
 		// truncation bypass: a long string ending with a non-space keeps spaces
 		// hidden from removeTrailing until truncation exposes them.
