@@ -259,8 +259,8 @@ func Test_removeInvalidCharacters(t *testing.T) {
 		{"invalid11", "foo\\bar\\baz", "foobarbaz"},
 		{"invalid12", "foo:bar:baz", "foobarbaz"},
 		{"invalid13", "foo*bar*baz", "foobarbaz"},
-		{"invalid@", "foo@bar", "foobar"},
-		{"invalid!", "foo!bar", "foobar"},
+		{"valid@", "foo@bar", "foo@bar"},
+		{"valid!", "foo!bar", "foo!bar"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

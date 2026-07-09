@@ -33,7 +33,7 @@ Pathologize takes the **union of the restrictions across modern systems** and ap
 
 Specifically, Pathologize handles:
 
-- **Invalid characters** — control characters and characters (`\ / : * ? " < > | @ !`) that are illegal on one or more modern systems.
+- **Invalid characters** — control characters and characters (`\ / : * ? " < > |`) that are illegal on one or more modern systems.
 - **Reserved names** — device names such as `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, and NTFS metadata names, including when they appear with an extension (e.g. `CON.txt`).
 - **Length limits** — truncation to the maximum safe length, without splitting a multi-byte UTF-8 character.
 - **Trailing/leading noise** — leading and trailing whitespace and trailing dots that are silently dropped or rejected on some systems.
