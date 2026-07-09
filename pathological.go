@@ -12,16 +12,38 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
+// Package pathologize produces file and path names that are safe to use on
+// every modern operating system and file system — not just the one the code
+// happens to be running on.
+//
+// The standard library ([path/filepath], [os]) validates and manipulates
+// paths against the rules of the host OS. That is exactly right when a file
+// never leaves the machine that created it. But files rarely stay put
+// anymore: they travel through network shares (SMB, NFS), cloud storage (S3,
+// GCS, Azure Blob), and sync tools (Dropbox, Syncthing, Google Drive, iCloud,
+// OneDrive). A name that is perfectly legal on Linux — "aux", "report:final",
+// "notes." — can break, get silently renamed, or fail to sync the moment it
+// reaches a Windows client or a case-insensitive file system.
+//
+// Pathologize takes the union of the restrictions across modern systems and
+// applies all of them at once, so a name it approves is portable everywhere.
+// It is intentionally restrictive: it rejects names that are too long, contain
+// characters invalid on any modern OS, or collide with reserved device names
+// (CON, NUL, COM1, ...) even when the host OS would accept them. It does not
+// impose obsolete constraints (such as DOS 8.3 limits) that no modern system
+// still enforces.
+//
+// Use [Clean] on a single file or directory name, [CleanPath] on a full path,
+// [IsClean] to test whether a name is already portable, and [Join] to combine
+// a trusted root directory with untrusted path parts without letting them
+// escape it.
+//
+// See the Wikipedia article on reserved filenames for background:
+// https://en.wikipedia.org/wiki/Filename#Reserved_characters_and_words
 package pathologize
 
-// This package strives to create a filename that is safe to use on all modern operating/file systems.
-// It is intentionally restrictive, and will not allow filenames that are too long,
-// contain invalid characters, or are reserved names on any modern operating system, even if not the host OS.
-
-// Wikipedia article on reserved filenames:
-// https://en.wikipedia.org/wiki/Filename#Reserved_characters_and_words
-
 import (
+	stdpath "path"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -40,34 +62,46 @@ var (
 	reservedNames        = strings.Split(dosReservedNames+" "+windowsReservedNames, " ")
 )
 
-// pathSeparator is the separator CleanPath joins on. Output always uses
-// the forward slash — accepted on every modern OS — so results are stable
-// across platforms. Windows backslash separators in the input are
-// normalized to it before splitting; a backslash is never valid inside a
-// component (CharacterFilterRegex strips it), so this is unambiguous.
+// pathSeparator is the separator CleanPath and Join use to join
+// components. Output always uses the forward slash — accepted on every
+// modern OS — so results are stable across platforms. Windows backslash
+// separators in input are normalized to it; a backslash is never valid
+// inside a component (CharacterFilterRegex strips it), so this is
+// unambiguous.
 const pathSeparator = "/"
 
-// CleanPath cleans each component of a path, preserving the path
-// structure: both '/' and '\' are treated as separators (output uses
-// '/'), a leading Windows drive prefix such as "C:" is preserved, and
-// empty components (leading, trailing, or doubled separators) are left
-// intact. Components that clean to nothing (for example "..") become the
-// default name, so traversal sequences cannot survive cleaning.
+// CleanPath mirrors the lexical semantics of path.Clean — collapsing
+// "//", resolving "." and internal "..", dropping a trailing separator —
+// while additionally sanitizing each component with Clean. Both '/' and
+// '\' are treated as separators (output always uses '/'), and a leading
+// Windows drive prefix such as "C:" is preserved.
+//
+// CleanPath makes a path VALID, not SAFE. Like path.Clean, it preserves
+// a leading ".." in a relative path and preserves an absolute path as
+// absolute — it does not neutralize path traversal or contain the result
+// under any root. CleanPath is idempotent on an already-valid path
+// (CleanPath(p) == p) and is not a defense against untrusted input; for
+// that, sanitize untrusted values with Clean, or use Join to safely
+// combine a trusted root with untrusted parts.
 func CleanPath(path string) string {
-	if path == "" {
-		return defaultName
-	}
 	drive, rest := splitDrive(path)
 	rest = strings.ReplaceAll(rest, `\`, pathSeparator)
-	pathParts := strings.Split(rest, pathSeparator)
-	for i, part := range pathParts {
-		if part == "" {
-			continue // preserve absolute, trailing, and doubled separators
+	if rest == "" {
+		if drive == "" {
+			return "."
 		}
-		pathParts[i] = Clean(part)
+		return drive
 	}
 
-	return drive + strings.Join(pathParts, pathSeparator)
+	segments := strings.Split(stdpath.Clean(rest), pathSeparator)
+	for i, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			continue // structural components, not filenames: leave as-is
+		}
+		segments[i] = Clean(seg)
+	}
+
+	return drive + strings.Join(segments, pathSeparator)
 }
 
 // splitDrive splits off a leading Windows drive prefix ("C:") so the
@@ -80,10 +114,78 @@ func splitDrive(path string) (drive, rest string) {
 	return "", path
 }
 
+// Join safely combines a trusted root with one or more untrusted path
+// parts. root is passed through verbatim — including any separators,
+// drive prefix, or trailing slash — and is never sanitized; it must come
+// from a trusted source such as a configured destination directory.
+// Each part is fully sanitized: it is split on '/' and '\', every
+// component is cleaned with Clean (so ".", "..", drive-like colons, and
+// invalid characters are all neutralized), and empty components (from
+// leading/trailing/doubled separators, including a leading "/") are
+// dropped rather than preserved. This guarantees the result stays
+// lexically under root — a part cannot escape it or inject an absolute
+// path — which is what CleanPath, by design, does not guarantee.
+//
+// If no parts are given, root is returned unchanged.
+func Join(root string, parts ...string) string {
+	if len(parts) == 0 {
+		return root
+	}
+
+	cleanedParts := make([]string, len(parts))
+	for i, part := range parts {
+		cleanedParts[i] = sanitizePart(part)
+	}
+	joined := strings.Join(cleanedParts, pathSeparator)
+
+	switch {
+	case root == "":
+		return joined
+	case strings.HasSuffix(root, "/") || strings.HasSuffix(root, `\`):
+		return root + joined
+	default:
+		return root + pathSeparator + joined
+	}
+}
+
+// sanitizePart fully sanitizes a single untrusted path part for Join: it
+// splits on any separator, cleans each component, and drops empty
+// components so the part can never contribute a leading '/' (or an
+// empty segment) to the result. If every component is dropped, the
+// default name is used so the part still contributes exactly one
+// segment.
+func sanitizePart(part string) string {
+	segments := strings.Split(strings.ReplaceAll(part, `\`, pathSeparator), pathSeparator)
+	cleaned := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "" {
+			continue
+		}
+		cleaned = append(cleaned, Clean(seg))
+	}
+	if len(cleaned) == 0 {
+		return defaultName
+	}
+	return strings.Join(cleaned, pathSeparator)
+}
+
+// IsClean reports whether filename is already safe to use across all modern
+// operating and file systems — that is, whether [Clean] would leave it
+// unchanged. Use it to detect names that need attention (for example, to warn
+// a user) without rewriting them.
 func IsClean(filename string) bool {
 	return Clean(filename) == filename
 }
 
+// Clean returns a version of filename that is safe to use on every modern
+// operating and file system. It strips characters that are invalid on any
+// modern OS, trims leading/trailing whitespace and trailing dots, truncates
+// to the maximum length, and defuses reserved device names (CON, NUL, COM1,
+// ...) by appending an underscore. If nothing usable remains, it returns a
+// default name so the result is never empty.
+//
+// Clean operates on a single path component. To clean a full path while
+// preserving its directory structure, use [CleanPath].
 func Clean(filename string) string {
 	filename = removeInvalidCharacters(filename)
 	filename = truncateFilename(filename) // must happen before semantic checks

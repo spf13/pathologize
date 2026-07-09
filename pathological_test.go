@@ -172,33 +172,77 @@ func Test_paths(t *testing.T) {
 		filename string
 		want     string
 	}{
-		{"empty", "", "file"},
+		// filepath.Clean-mirrored lexical behavior
+		{"empty", "", "."},
+		{"dot", ".", "."},
 		{"short", "foo", "foo"},
 		{"long", "foo.bar.baz", "foo.bar.baz"},
 		{"several dirs", "foo/bar/baz", "foo/bar/baz"},
 		{"backslash dirs", "foo\\bar\\baz", "foo/bar/baz"},
 		{"mixed separators", "foo\\bar/baz", "foo/bar/baz"},
+		{"doubled separator", "foo//bar", "foo/bar"},
+		{"dot component", "foo/./bar", "foo/bar"},
+		{"dotdot resolved", "foo/../bar", "bar"},
+		{"leading dotdot preserved", "../../etc/passwd", "../../etc/passwd"},
+		{"rooted dotdot", "/../etc", "/etc"},
+		{"trailing separator", "foo/bar/", "foo/bar"},
+		{"unix absolute idempotent", "/usr/local/bin", "/usr/local/bin"},
+		// sanitization on top
 		{"dirs with spaces", "foo bar/baz", "foo bar/baz"},
 		{"dirs with bad chars", "foo*bar/baz", "foobar/baz"},
 		{"example", "foo/bar:baz*qux", "foo/barbazqux"},
 		{"readme", "C:/Users/dir:e*c?t<o>r|y/CON..", "C:/Users/directory/CON_"},
+		{"reserved dir segment", "foo/CON/bar", "foo/CON_/bar"},
+		{"colon not a drive", "file.txt:stream/next", "file.txtstream/next"},
+		// drive prefixes
 		{"windows absolute", "C:\\Users\\steve\\file.txt", "C:/Users/steve/file.txt"},
-		{"windows drive only", "C:\\", "C:/"},
+		{"windows drive root", "C:\\", "C:/"},
+		{"windows drive only", "C:", "C:"},
 		{"windows drive relative", "C:foo\\bar", "C:foo/bar"},
 		{"lowercase drive", "c:\\temp\\out.log", "c:/temp/out.log"},
-		{"unix absolute", "/usr/local/bin", "/usr/local/bin"},
-		{"unc path", "\\\\server\\share\\file.txt", "//server/share/file.txt"},
-		{"trailing separator", "foo/bar/", "foo/bar/"},
-		{"double separator", "foo//bar", "foo//bar"},
-		{"traversal neutralized", "../../etc/passwd", "file/file/etc/passwd"},
-		{"traversal in component", "dest/..\\..\\secret", "dest/file/file/secret"},
-		{"colon not a drive", "file.txt:stream/next", "file.txtstream/next"},
-		{"reserved dir segment", "C:\\CON\\file.txt", "C:/CON_/file.txt"},
+		{"drive dotdot resolved", "C:\\Users\\..\\file.txt", "C:/file.txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := CleanPath(tt.filename); got != tt.want {
-				t.Errorf("paths() = %v, want %v", got, tt.want)
+				t.Errorf("CleanPath(%q) = %v, want %v", tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_Join(t *testing.T) {
+	tests := []struct {
+		name  string
+		root  string
+		parts []string
+		want  string
+	}{
+		{"simple", "dest", []string{"file.txt"}, "dest/file.txt"},
+		{"windows root verbatim", "C:\\dest", []string{"file.txt"}, "C:\\dest/file.txt"},
+		{"trailing separator trimmed", "dest/", []string{"file.txt"}, "dest/file.txt"},
+		{"rooted root", "/srv/data", []string{"file.txt"}, "/srv/data/file.txt"},
+		{"multiple parts", "dest", []string{"a", "b.txt"}, "dest/a/b.txt"},
+		{"part with subdirs", "dest", []string{"sub/name.txt"}, "dest/sub/name.txt"},
+		{"part with backslashes", "dest", []string{"sub\\name.txt"}, "dest/sub/name.txt"},
+		{"dotdot neutralized", "dest", []string{".."}, "dest/file"},
+		{"traversal neutralized", "/srv/data", []string{"../../etc/passwd"}, "/srv/data/file/file/etc/passwd"},
+		{"windows traversal neutralized", "dest", []string{"..\\..\\secret"}, "dest/file/file/secret"},
+		{"drive injection neutralized", "dest", []string{"C:evil"}, "dest/Cevil"},
+		{"absolute part contained", "dest", []string{"/etc/passwd"}, "dest/etc/passwd"},
+		{"empty part", "dest", []string{""}, "dest/file"},
+		{"separator-only part", "dest", []string{"//"}, "dest/file"},
+		{"dot part", "dest", []string{"."}, "dest/file"},
+		{"reserved name", "dest", []string{"CON.txt"}, "dest/CON_.txt"},
+		{"bad chars", "dest", []string{"a:b*c?.txt"}, "dest/abc.txt"},
+		{"no parts", "dest/", nil, "dest/"},
+		{"empty root", "", []string{"file.txt"}, "file.txt"},
+		{"root slash", "/", []string{"x"}, "/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Join(tt.root, tt.parts...); got != tt.want {
+				t.Errorf("Join(%q, %q) = %v, want %v", tt.root, tt.parts, got, tt.want)
 			}
 		})
 	}
