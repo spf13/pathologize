@@ -34,7 +34,8 @@ Pathologize takes the **union of the restrictions across modern systems** and ap
 Specifically, Pathologize handles:
 
 - **Invalid characters** — control characters and characters (`\ / : * ? " < > |`) that are illegal on one or more modern systems.
-- **Reserved names** — device names such as `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, and NTFS metadata names, including when they appear with an extension (e.g. `CON.txt`).
+- **Invalid UTF-8** — malformed byte sequences are replaced with `U+FFFD`, since Windows and APFS require valid Unicode names.
+- **Reserved names** — device names such as `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9` (including the superscript variants `COM¹`–`COM³`, `LPT¹`–`LPT³`), and NTFS metadata names, including when they appear with an extension (e.g. `CON.txt`).
 - **Length limits** — truncation to the maximum safe length, without splitting a multi-byte UTF-8 character.
 - **Trailing/leading noise** — leading and trailing whitespace and trailing dots that are silently dropped or rejected on some systems.
 
@@ -82,7 +83,7 @@ f, err := os.Create(filepath.Join(destDir, name))
 
 ### `CleanPath` — clean a full path
 
-`CleanPath` cleans a full path by running `Clean` on each directory segment and the file name. It accepts both `/` and `\` as separators, always emits `/` (accepted on every modern OS, so results are stable across platforms), and preserves a leading Windows drive prefix such as `C:`.
+`CleanPath` cleans a full path by running `Clean` on each directory segment and the file name. It accepts both `/` and `\` as separators, always emits `/` (accepted on every modern OS, so results are stable across platforms), and preserves a leading volume: a Windows drive prefix such as `C:` passes through, and a UNC host+share prefix such as `\\server\share` is preserved with its separators normalized (`//server/share`, a form Windows accepts).
 
 ```go
 package main
@@ -100,6 +101,8 @@ func main() {
 ```
 
 `CleanPath` mirrors the lexical semantics of the standard library's [`path.Clean`](https://pkg.go.dev/path#Clean) — collapsing `//`, resolving `.` and internal `..`, and dropping a trailing separator — while additionally sanitizing each component. Like `path.Clean`, it makes a path **valid**, not **safe**: it preserves a leading `..` in a relative path and preserves an absolute path as absolute. It will not stop `../../etc/passwd` from resolving outside its starting directory, so **do not use it on untrusted input**. For that, use `Join`.
+
+Note that `CleanPath` limits each component to 255 bytes but places no limit on total path length. Windows APIs default to a 260-character total limit unless [long paths are enabled](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation); only the caller knows the full path a component will end up in, so callers near that limit must enforce it themselves.
 
 ### `Join` — safely combine a trusted root with untrusted parts
 
