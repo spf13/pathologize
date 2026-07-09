@@ -163,13 +163,14 @@ func splitUNC(path string) (volume, rest string) {
 // parts. root is passed through verbatim — including any separators,
 // drive prefix, or trailing slash — and is never sanitized; it must come
 // from a trusted source such as a configured destination directory.
-// Each part is fully sanitized: it is split on '/' and '\', every
-// component is cleaned with Clean (so ".", "..", drive-like colons, and
-// invalid characters are all neutralized), and empty components (from
-// leading/trailing/doubled separators, including a leading "/") are
-// dropped rather than preserved. This guarantees the result stays
-// lexically under root — a part cannot escape it or inject an absolute
-// path — which is what CleanPath, by design, does not guarantee.
+// Each part is fully sanitized: it is split on '/' and '\', and
+// structural segments (empty, ".", "..") are dropped; all other segments
+// are cleaned with Clean so invalid characters and reserved names are
+// neutralized. If every segment of a part is dropped, the part
+// contributes the default name so it still yields exactly one segment.
+// This guarantees the result stays lexically under root — a part cannot
+// escape it or inject an absolute path — which is what CleanPath, by
+// design, does not guarantee.
 //
 // If no parts are given, root is returned unchanged.
 func Join(root string, parts ...string) string {
@@ -194,16 +195,16 @@ func Join(root string, parts ...string) string {
 }
 
 // sanitizePart fully sanitizes a single untrusted path part for Join: it
-// splits on any separator, cleans each component, and drops empty
-// components so the part can never contribute a leading '/' (or an
-// empty segment) to the result. If every component is dropped, the
-// default name is used so the part still contributes exactly one
-// segment.
+// splits on any separator, drops structural segments (empty, ".", ".."),
+// and cleans all other segments so the part can never contribute a
+// leading '/', an empty segment, or a traversal component. If every
+// segment is dropped, the default name is used so the part still
+// contributes exactly one segment.
 func sanitizePart(part string) string {
 	segments := strings.Split(strings.ReplaceAll(part, `\`, pathSeparator), pathSeparator)
 	cleaned := make([]string, 0, len(segments))
 	for _, seg := range segments {
-		if seg == "" {
+		if seg == "" || seg == "." || seg == ".." {
 			continue
 		}
 		cleaned = append(cleaned, Clean(seg))

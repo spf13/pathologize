@@ -1,0 +1,12 @@
+fix(join): drop structural segments instead of renaming them to 'file'
+
+Previously, sanitizePart ran Clean on every non-empty segment, which meant
+Clean(".") and Clean("..") returned the default name "file", causing
+traversal parts to inject phantom 'file' directories. For example,
+Join("/srv/uploads", "../../etc/passwd") produced /srv/uploads/file/file/etc/passwd.
+
+Now sanitizePart drops ".", "..", and empty segments outright before calling
+Clean, yielding /srv/uploads/etc/passwd — equally contained under the root,
+but without surprise directories. A part whose segments are all dropped still
+contributes the default name so it yields exactly one segment (e.g.,
+Join("dest", "..") remains "dest/file").

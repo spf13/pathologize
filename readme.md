@@ -116,7 +116,7 @@ import (
 
 func main() {
 	dest := pathologize.Join("/srv/uploads", "../../etc/passwd")
-	fmt.Println(dest) // /srv/uploads/file/file/etc/passwd
+	fmt.Println(dest) // /srv/uploads/etc/passwd
 }
 ```
 
