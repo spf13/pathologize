@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func Test_IsClean(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		want     bool
+	}{
+		{"clean simple", "notes.txt", true},
+		{"reserved", "CON", false},
+		{"trailing dot", "CON..", false},
+		{"trailing space", "foo ", false},
+		{"invalid char", "a:b", false},
+		{"clean unicode", "日本語", true},
+		{"clean with at", "image@2x.png", true},
+		{"clean with bang", "wow!.txt", true},
+		{"empty", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsClean(tt.filename); got != tt.want {
+				t.Errorf("IsClean(%q) = %v, want %v", tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
 func Test_truncateFilename(t *testing.T) {
 	tests := []struct {
 		name string
@@ -190,6 +215,7 @@ func Test_paths(t *testing.T) {
 		{"colon not a drive", "file.txt:stream/next", "file.txtstream/next"},
 		// drive prefixes
 		{"windows absolute", "C:\\Users\\steve\\file.txt", "C:/Users/steve/file.txt"},
+		{"unc host share sanitized", `\\ser ver.\CON\file.txt`, "//ser ver/CON_/file.txt"},
 		{"windows drive root", "C:\\", "C:/"},
 		{"windows drive only", "C:", "C:"},
 		{"windows drive relative", "C:foo\\bar", "C:foo/bar"},

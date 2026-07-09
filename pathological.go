@@ -74,7 +74,8 @@ const pathSeparator = "/"
 // volume is preserved: a Windows drive prefix such as "C:" passes
 // through verbatim, and a UNC host+share prefix such as \\server\share
 // is preserved with its separators normalized ("//server/share"), a
-// form Windows accepts.
+// form Windows accepts; the host and share names are sanitized with
+// Clean like every other component.
 //
 // CleanPath makes a path VALID, not SAFE. Like path.Clean, it preserves
 // a leading ".." in a relative path and preserves an absolute path as
@@ -131,7 +132,10 @@ func splitVolume(path string) (volume, rest string) {
 
 // splitUNC splits off a leading \\host\share prefix (either separator,
 // mixed allowed). If path does not begin with a well-formed host and
-// share, it is not treated as UNC.
+// share, it is not treated as UNC. The host and share are components
+// too: both are sanitized with Clean, so the returned volume carries
+// the same guarantees (valid UTF-8, no invalid characters) as every
+// other component of a cleaned path.
 func splitUNC(path string) (volume, rest string) {
 	isSep := func(b byte) bool { return b == '/' || b == '\\' }
 
@@ -155,7 +159,7 @@ func splitUNC(path string) (volume, rest string) {
 	if shareEnd == shareStart {
 		return "", path // empty share name
 	}
-	volume = "//" + host + "/" + path[shareStart:shareEnd]
+	volume = "//" + Clean(host) + "/" + Clean(path[shareStart:shareEnd])
 	return volume, path[shareEnd:]
 }
 
