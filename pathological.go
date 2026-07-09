@@ -40,21 +40,44 @@ var (
 	reservedNames        = strings.Split(dosReservedNames+" "+windowsReservedNames, " ")
 )
 
-// pathSeparator is the separator CleanPath splits/joins on. It is
-// intentionally the forward slash on every platform so that output is
-// stable across OSes — Windows filepath.Separator ('\\') is already
-// stripped by CharacterFilterRegex, so using it here would collapse
-// any forward-slash-separated path into a single component on Windows
-// and lose the directory structure.
+// pathSeparator is the separator CleanPath joins on. Output always uses
+// the forward slash — accepted on every modern OS — so results are stable
+// across platforms. Windows backslash separators in the input are
+// normalized to it before splitting; a backslash is never valid inside a
+// component (CharacterFilterRegex strips it), so this is unambiguous.
 const pathSeparator = "/"
 
+// CleanPath cleans each component of a path, preserving the path
+// structure: both '/' and '\' are treated as separators (output uses
+// '/'), a leading Windows drive prefix such as "C:" is preserved, and
+// empty components (leading, trailing, or doubled separators) are left
+// intact. Components that clean to nothing (for example "..") become the
+// default name, so traversal sequences cannot survive cleaning.
 func CleanPath(path string) string {
-	pathParts := strings.Split(path, pathSeparator)
+	if path == "" {
+		return defaultName
+	}
+	drive, rest := splitDrive(path)
+	rest = strings.ReplaceAll(rest, `\`, pathSeparator)
+	pathParts := strings.Split(rest, pathSeparator)
 	for i, part := range pathParts {
+		if part == "" {
+			continue // preserve absolute, trailing, and doubled separators
+		}
 		pathParts[i] = Clean(part)
 	}
 
-	return strings.Join(pathParts, pathSeparator)
+	return drive + strings.Join(pathParts, pathSeparator)
+}
+
+// splitDrive splits off a leading Windows drive prefix ("C:") so the
+// colon survives CleanPath; Clean would otherwise strip it.
+func splitDrive(path string) (drive, rest string) {
+	if len(path) >= 2 && path[1] == ':' &&
+		('a' <= path[0] && path[0] <= 'z' || 'A' <= path[0] && path[0] <= 'Z') {
+		return path[:2], path[2:]
+	}
+	return "", path
 }
 
 func IsClean(filename string) bool {
