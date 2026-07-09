@@ -195,6 +195,19 @@ func Test_paths(t *testing.T) {
 		{"windows drive relative", "C:foo\\bar", "C:foo/bar"},
 		{"lowercase drive", "c:\\temp\\out.log", "c:/temp/out.log"},
 		{"drive dotdot resolved", "C:\\Users\\..\\file.txt", "C:/file.txt"},
+		// UNC prefixes
+		{"unc backslash", `\\server\share\file.txt`, "//server/share/file.txt"},
+		{"unc forward slash idempotent", "//server/share/file.txt", "//server/share/file.txt"},
+		{"unc mixed separators", `\\server/share\dir/file.txt`, "//server/share/dir/file.txt"},
+		{"unc share only", `\\server\share`, "//server/share"},
+		{"unc trailing separator", `\\server\share\`, "//server/share/"},
+		{"unc dotdot contained to share", `\\server\share\..\file.txt`, "//server/share/file.txt"},
+		{"unc bad chars in component", `\\server\share\dir:bad\file`, "//server/share/dirbad/file"},
+		{"unc reserved component", `\\server\share\CON\x`, "//server/share/CON_/x"},
+		{"unc host without share not unc", `\\server`, "/server"},
+		{"unc empty share not unc", `\\server\`, "/server"},
+		{"unc extended prefix not unc", `\\?\C:\dir`, "/file/C/dir"},
+		{"unc device prefix not unc", `\\.\pipe\name`, "/pipe/name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

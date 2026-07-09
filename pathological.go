@@ -64,15 +64,17 @@ var (
 // components. Output always uses the forward slash — accepted on every
 // modern OS — so results are stable across platforms. Windows backslash
 // separators in input are normalized to it; a backslash is never valid
-// inside a component (CharacterFilterRegex strips it), so this is
-// unambiguous.
+// inside a component (Clean strips it), so this is unambiguous.
 const pathSeparator = "/"
 
 // CleanPath mirrors the lexical semantics of path.Clean — collapsing
 // "//", resolving "." and internal "..", dropping a trailing separator —
 // while additionally sanitizing each component with Clean. Both '/' and
-// '\' are treated as separators (output always uses '/'), and a leading
-// Windows drive prefix such as "C:" is preserved.
+// '\' are treated as separators (output always uses '/'). A leading
+// volume is preserved: a Windows drive prefix such as "C:" passes
+// through verbatim, and a UNC host+share prefix such as \\server\share
+// is preserved with its separators normalized ("//server/share"), a
+// form Windows accepts.
 //
 // CleanPath makes a path VALID, not SAFE. Like path.Clean, it preserves
 // a leading ".." in a relative path and preserves an absolute path as
@@ -81,14 +83,21 @@ const pathSeparator = "/"
 // (CleanPath(p) == p) and is not a defense against untrusted input; for
 // that, sanitize untrusted values with Clean, or use Join to safely
 // combine a trusted root with untrusted parts.
+//
+// CleanPath limits each component to 255 bytes but places no limit on
+// the total path length. Some systems limit total length — notably
+// Windows APIs default to 260 characters unless long paths are enabled —
+// and callers whose paths may approach such limits must enforce them
+// themselves, since only the caller knows the full path a component
+// will end up in.
 func CleanPath(path string) string {
-	drive, rest := splitDrive(path)
+	volume, rest := splitVolume(path)
 	rest = strings.ReplaceAll(rest, `\`, pathSeparator)
 	if rest == "" {
-		if drive == "" {
+		if volume == "" {
 			return "."
 		}
-		return drive
+		return volume
 	}
 
 	segments := strings.Split(stdpath.Clean(rest), pathSeparator)
@@ -99,17 +108,55 @@ func CleanPath(path string) string {
 		segments[i] = Clean(seg)
 	}
 
-	return drive + strings.Join(segments, pathSeparator)
+	return volume + strings.Join(segments, pathSeparator)
 }
 
-// splitDrive splits off a leading Windows drive prefix ("C:") so the
-// colon survives CleanPath; Clean would otherwise strip it.
-func splitDrive(path string) (drive, rest string) {
+// splitVolume splits off a leading volume so it survives CleanPath
+// structurally: a Windows drive prefix ("C:", whose colon Clean would
+// otherwise strip) or a UNC host+share prefix ("\\server\share", whose
+// leading double separator path.Clean would otherwise collapse into a
+// different path). It cannot use filepath.VolumeName, which only
+// recognizes volumes on Windows hosts; pathologize must handle Windows
+// paths on every host. A UNC volume is returned with its separators
+// normalized to '/'. Extended-length and device prefixes (`\\?\`,
+// `\\.\`) are Windows-API syntax, not portable paths, and are not
+// recognized.
+func splitVolume(path string) (volume, rest string) {
 	if len(path) >= 2 && path[1] == ':' &&
 		('a' <= path[0] && path[0] <= 'z' || 'A' <= path[0] && path[0] <= 'Z') {
 		return path[:2], path[2:]
 	}
-	return "", path
+	return splitUNC(path)
+}
+
+// splitUNC splits off a leading \\host\share prefix (either separator,
+// mixed allowed). If path does not begin with a well-formed host and
+// share, it is not treated as UNC.
+func splitUNC(path string) (volume, rest string) {
+	isSep := func(b byte) bool { return b == '/' || b == '\\' }
+
+	if len(path) < 2 || !isSep(path[0]) || !isSep(path[1]) {
+		return "", path
+	}
+	hostStart := 2
+	hostEnd := hostStart
+	for hostEnd < len(path) && !isSep(path[hostEnd]) {
+		hostEnd++
+	}
+	host := path[hostStart:hostEnd]
+	if host == "" || host == "." || host == "?" || hostEnd == len(path) {
+		return "", path // no host, a device/extended prefix, or no share
+	}
+	shareStart := hostEnd + 1
+	shareEnd := shareStart
+	for shareEnd < len(path) && !isSep(path[shareEnd]) {
+		shareEnd++
+	}
+	if shareEnd == shareStart {
+		return "", path // empty share name
+	}
+	volume = "//" + host + "/" + path[shareStart:shareEnd]
+	return volume, path[shareEnd:]
 }
 
 // Join safely combines a trusted root with one or more untrusted path
