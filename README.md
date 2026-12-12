@@ -191,16 +191,18 @@ func main() {
 
 Pathologize applies the rules of each system below, then offers the combined guarantee.
 
-| Rule | Linux (ext4 / XFS / Btrfs) | macOS (APFS / HFS+) | Windows (NTFS) | exFAT (SD cards / USB) | Pathologize |
+| Rule | Linux (ext4/XFS/Btrfs) | macOS (APFS/HFS+) | Windows (NTFS) | exFAT (SD/USB) | Pathologize |
 | --- | --- | --- | --- | --- | --- |
-| **Invalid characters** | Only `/` and NUL | Only `/` and NUL on APFS; `:` legal but maps to `/` in Finder on HFS+ | `\ / : * ? " < > \|` and control bytes `0x00`–`0x1F` | Same set as Windows, plus control bytes | Strips `\ / : * ? " < > \|` and all control characters |
-| **Reserved device names** | Allowed | Allowed | `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (with or without an extension), plus NTFS metadata names | Same FAT-family reserved names | Defused with a trailing `_`, including before an extension (`CON.txt` → `CON_.txt`) |
-| **Trailing dots / spaces** | Preserved | Preserved | Silently stripped or rejected | Silently stripped or rejected | Trimmed |
-| **Leading whitespace** | Preserved | Preserved | Accepted, but unsafe when synced | Unsafe when synced | Trimmed |
-| **Invalid UTF-8** | Stored as arbitrary bytes | Rejected; names must be valid Unicode | Rejected; names must be valid Unicode | Rejected; names must be valid UTF-16 | Replaced with `U+FFFD` |
-| **Max component length** | 255 bytes | 255 bytes (APFS) / 255 UTF-16 units (HFS+) | 255 UTF-16 units | 255 UTF-16 units | Truncated to 255 bytes, never splitting a rune |
-| **Total path length** | `PATH_MAX`, typically 4096 bytes | `PATH_MAX`, 1024 bytes | 260 characters by default unless long paths are enabled | No file-system limit | Not limited; callers enforce it (see `CleanPath`) |
-| **Case sensitivity** | Case-sensitive | Case-insensitive by default | Case-insensitive by default | Case-insensitive | Preserved; avoiding case collisions is the caller's job |
+| **Invalid characters** | Only `/` and NUL | Only `/` and NUL; `:` shows as `/` in Finder (HFS+) | `\ / : * ? " < > \|` plus control `0x00`–`0x1F` | Same set as Windows | Strips that set plus control chars |
+| **Reserved device names** | Allowed | Allowed | `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, NTFS metadata | Same FAT names | Suffix `_` before any extension (`CON.txt` → `CON_.txt`) |
+| **Trailing dots / spaces** | Preserved | Preserved | Stripped or rejected | Stripped or rejected | Trimmed |
+| **Leading whitespace** | Preserved | Preserved | Accepted; unsafe when synced | Unsafe when synced | Trimmed |
+| **Invalid UTF-8** | Stored as raw bytes | Rejected (valid Unicode required) | Rejected (valid Unicode required) | Rejected (valid UTF-16 required) | Replaced with `U+FFFD` |
+| **Max component length** | 255 bytes | 255 bytes (APFS); 255 UTF-16 units (HFS+) | 255 UTF-16 units | 255 UTF-16 units | 255 bytes, rune-safe |
+| **Total path length** | `PATH_MAX` (~4096 bytes) | `PATH_MAX` (1024 bytes) | 260 chars unless long paths enabled | No file-system limit | Unbounded; caller enforces |
+| **Case sensitivity** | Sensitive | Insensitive by default | Insensitive by default | Insensitive | Preserved (collisions are the caller's job) |
+
+Defaults are what ships on each platform; APFS, NTFS, and ext4 can all be configured otherwise.
 
 ## Works together · spf13 Go ecosystem
 
