@@ -1,11 +1,62 @@
-![pathologize](https://github.com/user-attachments/assets/629a2fd0-a939-42d3-884f-489942aa783f)
+<p align="center">
+  <a href="https://pathologize.spf13.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/pathologize-logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/pathologize-logo-light.svg">
+      <img src=".github/pathologize-logo-light.svg" alt="Pathologize" height="56">
+    </picture>
+  </a>
+</p>
 
+<p align="center">
+  Fix what ails the paths in your application: rewrite file and path names so they are safe on <b>every modern operating system and file system</b> — not just the one your code happens to run on.
+</p>
 
-# Pathologize
+<p align="center">
+  <a href="https://pathologize.spf13.com">Website</a> ·
+  <a href="https://pathologize.spf13.com/docs/">Docs</a> ·
+  <a href="https://pkg.go.dev/github.com/spf13/pathologize">Go Reference</a> ·
+  <a href="https://github.com/sponsors/spf13">Sponsor</a>
+</p>
 
-Pathologize is a Go library that fixes what ails the paths in your application. It rewrites file and path names so they are safe to use on **every modern operating system and file system** — not just the one your code happens to be running on.
+<p align="center">
+  <a href="https://github.com/spf13/pathologize/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/spf13/pathologize/test.yml?style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://pkg.go.dev/github.com/spf13/pathologize"><img src="https://img.shields.io/badge/go.dev-reference-007d9c?style=flat-square&logo=go&logoColor=white" alt="Go Reference"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/go-1.19%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version"></a>
+  <a href="LICENSE.txt"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License"></a>
+</p>
 
-It is intentionally restrictive: it will not allow names that are too long, contain characters invalid on any modern OS, or collide with reserved device names on any modern operating system, even when the host OS would happily accept them.
+## Quickstart
+
+```sh
+go get github.com/spf13/pathologize
+```
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/spf13/pathologize"
+)
+
+func main() {
+	// One component: legal on Linux, breaks on Windows.
+	fmt.Println(pathologize.Clean("report:final.txt")) // reportfinal.txt
+
+	// A full path: every segment is sanitized, the drive prefix survives.
+	fmt.Println(pathologize.CleanPath(`C:/Users/dir:e*c?t<o>r|y/CON..`)) // C:/Users/directory/CON_
+
+	// A trusted root plus untrusted input: it can never escape the root.
+	fmt.Println(pathologize.Join("/srv/uploads", "../../etc/passwd")) // /srv/uploads/etc/passwd
+
+	// Check without rewriting.
+	fmt.Println(pathologize.IsClean("notes.txt")) // true
+}
+```
+
+Pathologize is intentionally restrictive: it rejects names that are too long, contain characters invalid on any modern OS, or collide with reserved device names on any modern operating system — even when the host OS would happily accept them.
 
 ## Why not just use the standard library?
 
@@ -31,7 +82,7 @@ Relying on the host OS to validate names means these problems surface *after* th
 
 Pathologize takes the **union of the restrictions across modern systems** and applies all of them at once. A name it approves is portable everywhere. It does *not* drag in obsolete constraints (such as DOS 8.3 filenames) that no modern system still enforces.
 
-Specifically, Pathologize handles:
+### What it handles
 
 - **Invalid characters** — control characters and characters (`\ / : * ? " < > |`) that are illegal on one or more modern systems.
 - **Invalid UTF-8** — malformed byte sequences are replaced with `U+FFFD`, since Windows and APFS require valid Unicode names.
@@ -41,17 +92,11 @@ Specifically, Pathologize handles:
 
 See the [Wikipedia article on reserved filenames](https://en.wikipedia.org/wiki/Filename#Reserved_characters_and_words) for background.
 
-## Installation
-
-```sh
-go get github.com/spf13/pathologize
-```
-
-## Usage
+## API
 
 ### `Clean` — sanitize a single name
 
-`Clean` takes a single file or directory name and returns a version that is safe everywhere.
+`Clean` takes a single file or directory name and returns a version that is safe everywhere. It is idempotent: its result is always itself clean, so `IsClean(Clean(x))` is true for any `x`. The result is always valid UTF-8, never empty, and never longer than 255 bytes.
 
 ```go
 package main
@@ -142,6 +187,38 @@ func main() {
 }
 ```
 
+## Compatibility
+
+Pathologize applies the rules of each system below, then offers the combined guarantee.
+
+| Rule | Linux (ext4 / XFS / Btrfs) | macOS (APFS / HFS+) | Windows (NTFS) | exFAT (SD cards / USB) | Pathologize |
+| --- | --- | --- | --- | --- | --- |
+| **Invalid characters** | Only `/` and NUL | Only `/` and NUL on APFS; `:` legal but maps to `/` in Finder on HFS+ | `\ / : * ? " < > \|` and control bytes `0x00`–`0x1F` | Same set as Windows, plus control bytes | Strips `\ / : * ? " < > \|` and all control characters |
+| **Reserved device names** | Allowed | Allowed | `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (with or without an extension), plus NTFS metadata names | Same FAT-family reserved names | Defused with a trailing `_`, including before an extension (`CON.txt` → `CON_.txt`) |
+| **Trailing dots / spaces** | Preserved | Preserved | Silently stripped or rejected | Silently stripped or rejected | Trimmed |
+| **Leading whitespace** | Preserved | Preserved | Accepted, but unsafe when synced | Unsafe when synced | Trimmed |
+| **Invalid UTF-8** | Stored as arbitrary bytes | Rejected; names must be valid Unicode | Rejected; names must be valid Unicode | Rejected; names must be valid UTF-16 | Replaced with `U+FFFD` |
+| **Max component length** | 255 bytes | 255 bytes (APFS) / 255 UTF-16 units (HFS+) | 255 UTF-16 units | 255 UTF-16 units | Truncated to 255 bytes, never splitting a rune |
+| **Total path length** | `PATH_MAX`, typically 4096 bytes | `PATH_MAX`, 1024 bytes | 260 characters by default unless long paths are enabled | No file-system limit | Not limited; callers enforce it (see `CleanPath`) |
+| **Case sensitivity** | Case-sensitive | Case-insensitive by default | Case-insensitive by default | Case-insensitive | Preserved; avoiding case collisions is the caller's job |
+
+## Works together · spf13 Go ecosystem
+
+Pathologize is designed to slot into the rest of the spf13 Go stack:
+
+| Project | What it does | Link |
+| --- | --- | --- |
+| **Cobra** | Commander for modern Go CLIs — commands, flags, and completion | [cobra.dev](https://cobra.dev) |
+| **Viper** | Complete configuration solution — files, env, flags, remote stores | [viper.spf13.com](https://viper.spf13.com) |
+| **pflag** | POSIX/GNU-style `--flags`, a drop-in for the `flag` package | [pflag.spf13.com](https://pflag.spf13.com) |
+| **Afero** | A filesystem abstraction for testable, swappable storage | [afero.spf13.com](https://afero.spf13.com) |
+| **FileFlow** | Safe moves, copies, and renames — even across drives and file systems | [fileflow.spf13.com](https://fileflow.spf13.com) |
+| **Pathologize** | Portable file and path names that survive every OS and file system | [pathologize.spf13.com](https://pathologize.spf13.com) |
+
 ## License
 
-This project is licensed under the Apache 2.0 License. See the [LICENSE](LICENSE.txt) file for details.
+Apache 2.0 — see [LICENSE.txt](LICENSE.txt) for the full text.
+
+## Sponsor
+
+If Pathologize saves you a support ticket, consider [sponsoring the project](https://github.com/sponsors/spf13).
