@@ -359,6 +359,27 @@ func Test_removeInvalidCharacters(t *testing.T) {
 		})
 	}
 }
+func Test_lookupReservedDefused_MatchesReservedNames(t *testing.T) {
+	for _, r := range reservedNames {
+		want := r + "_"
+		for _, variant := range []string{r, strings.ToLower(r), strings.ToUpper(r)} {
+			got, ok := lookupReservedDefused(variant)
+			if !ok || got != want {
+				t.Errorf("lookupReservedDefused(%q) = (%q, %v), want (%q, true)", variant, got, ok, want)
+			}
+			if got := Clean(variant); got != want {
+				t.Errorf("Clean(%q) = %q, want %q", variant, got, want)
+			}
+			if got := Clean(variant + ".txt"); got != want+".txt" {
+				t.Errorf("Clean(%q) = %q, want %q", variant+".txt", got, want+".txt")
+			}
+			if IsClean(variant) {
+				t.Errorf("IsClean(%q) = true, want false", variant)
+			}
+		}
+	}
+}
+
 func BenchmarkClean(b *testing.B) {
 	cases := []string{
 		"simple.txt",

@@ -173,6 +173,11 @@ func FuzzClean(f *testing.F) {
 		if IsClean(input) != (got == input) {
 			t.Errorf("IsClean(%q) = %v, but Clean(%q) == %q", input, IsClean(input), input, got)
 		}
+
+		// Fused cleanRunesAndTruncate must match truncate(removeInvalidRunes(input)).
+		if fused, ref := cleanRunesAndTruncate(input), truncate(removeInvalidRunes(input)); fused != ref {
+			t.Errorf("cleanRunesAndTruncate(%q) = %q, want %q", input, fused, ref)
+		}
 	})
 }
 
