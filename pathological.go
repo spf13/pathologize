@@ -50,7 +50,7 @@ import (
 )
 
 const (
-	dosReservedNames     = "CON PRN AUX NUL CLOCK$ CONFIG$ SCREEN$ $IDLE$ COM0 COM1 COM2 COM3 COM4 COM5 COM6 COM7 COM8 COM9 LPT0 LPT1 LPT2 LPT3 LPT4 LPT5 LPT6 LPT7 LPT8 LPT9 COM¹ COM² COM³ LPT¹ LPT² LPT³"
+	dosReservedNames     = "CON PRN AUX NUL CONIN$ CONOUT$ CLOCK$ CONFIG$ SCREEN$ $IDLE$ COM0 COM1 COM2 COM3 COM4 COM5 COM6 COM7 COM8 COM9 LPT0 LPT1 LPT2 LPT3 LPT4 LPT5 LPT6 LPT7 LPT8 LPT9 COM¹ COM² COM³ LPT¹ LPT² LPT³"
 	windowsReservedNames = "$Mft $MftMirr $LogFile $Volume $AttrDef $Bitmap $Boot $BadClus $Secure $Upcase $Extend $Quota $ObjId $Reparse"
 	defaultName          = "file"
 	maxLength            = 255
@@ -148,18 +148,19 @@ func splitUNC(path string) (volume, rest string) {
 		hostEnd++
 	}
 	host := path[hostStart:hostEnd]
-	if host == "" || host == "." || host == "?" || hostEnd == len(path) {
-		return "", path // no host, a device/extended prefix, or no share
+	if host == "" || host == "." || host == ".." || host == "?" || hostEnd == len(path) {
+		return "", path // no host, traversal/device/extended prefix, or no share
 	}
 	shareStart := hostEnd + 1
 	shareEnd := shareStart
 	for shareEnd < len(path) && !isSep(path[shareEnd]) {
 		shareEnd++
 	}
-	if shareEnd == shareStart {
-		return "", path // empty share name
+	share := path[shareStart:shareEnd]
+	if share == "" || share == "." || share == ".." {
+		return "", path // empty or structural share name
 	}
-	volume = "//" + Clean(host) + "/" + Clean(path[shareStart:shareEnd])
+	volume = "//" + Clean(host) + "/" + Clean(share)
 	return volume, path[shareEnd:]
 }
 
