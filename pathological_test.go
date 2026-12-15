@@ -121,6 +121,10 @@ func Test_removeReservedNames(t *testing.T) {
 		{"superscript lpt1", "LPT¹", "LPT¹_"},
 		{"superscript lpt2", "LPT²", "LPT²_"},
 		{"superscript lpt3", "LPT³", "LPT³_"},
+		{"console input", "CONIN$", "CONIN$_"},
+		{"console output", "CONOUT$", "CONOUT$_"},
+		{"console input lower", "conin$", "CONIN$_"},
+		{"console output lower", "conout$", "CONOUT$_"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,6 +179,33 @@ func Test_CleanFilename(t *testing.T) {
 		{"invalid utf8 alone", "\xff", "\uFFFD"},
 		{"invalid utf8 with invalid char", "\xff:", "\uFFFD"},
 		{"invalid utf8 embedded", "a\xffb.txt", "a\uFFFDb.txt"},
+		// CONIN$ and CONOUT$ open console handles on Windows just like CON.
+		{"conin reserved", "CONIN$", "CONIN$_"},
+		{"conout reserved", "CONOUT$", "CONOUT$_"},
+		{"conin with extension", "conin$.txt", "CONIN$_.txt"},
+		{"conout with space and extension", "conout$ .log", "CONOUT$_.log"},
+		{"conin trailing dots", "CONIN$..", "CONIN$_"},
+		{"conin fixup at length limit", "CONIN$." + strings.Repeat("x", 248), "CONIN$_." + strings.Repeat("x", 247)},
+		// NTFS alternate data streams and NUL/control byte smuggling.
+		{"ntfs ads", "file.txt:Zone.Identifier", "file.txtZone.Identifier"},
+		{"ntfs ads data stream", "file.txt::$DATA", "file.txt$DATA"},
+		{"reserved with trailing colon", "CON:", "CON_"},
+		{"reserved dot ads", "CON.:stream", "CON_.stream"},
+		{"nul byte smuggling reserved", "CON\x00.txt", "CON_.txt"},
+		{"nul byte only", "\x00", defaultName},
+		{"all control bytes", "\x00\x01\x02\x1e\x1f", defaultName},
+		// Multi-byte UTF-8 and invalid UTF-8 boundary truncation.
+		{"4-byte emoji straddling 255", strings.Repeat("a", 253) + "😀", strings.Repeat("a", 253)},
+		{"4-byte emoji exact 255", strings.Repeat("a", 251) + "😀", strings.Repeat("a", 251) + "😀"},
+		{"2-byte rune straddling 255", strings.Repeat("a", 254) + "é", strings.Repeat("a", 254)},
+		{"invalid utf8 overlong nul", "\xc0\x80", "\uFFFD\uFFFD"},
+		{"invalid utf8 surrogate", "\xed\xa0\x80", "\uFFFD\uFFFD\uFFFD"},
+		{"invalid utf8 truncated 4-byte", "\xf0\x9f\x98", "\uFFFD\uFFFD\uFFFD"},
+		{"invalid utf8 fits at 255", strings.Repeat("a", 252) + "\xff", strings.Repeat("a", 252) + "\uFFFD"},
+		{"invalid utf8 overflows 255", strings.Repeat("a", 253) + "\xff", strings.Repeat("a", 253)},
+		{"invalid char before 255 lets tail fit", strings.Repeat("a", 253) + ":bc", strings.Repeat("a", 253) + "bc"},
+		{"unicode casefold kelvin reserved", "CLOC\u212A$", "CLOCK$_"},
+		{"unicode casefold long-s reserved", "\u017FCREEN$.txt", "SCREEN$_.txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -234,6 +265,15 @@ func Test_paths(t *testing.T) {
 		{"unc empty share not unc", `\\server\`, "/server"},
 		{"unc extended prefix not unc", `\\?\C:\dir`, "/file/C/dir"},
 		{"unc device prefix not unc", `\\.\pipe\name`, "/pipe/name"},
+		{"unc dotdot host not unc", `//../etc/passwd`, "/etc/passwd"},
+		{"unc backslash dotdot host not unc", `\\..\share\file`, "/share/file"},
+		{"unc dotdot share not unc", `//server/..`, "/"},
+		{"unc dot share not unc", `//server/.`, "/server"},
+		{"unc dotdot share traversal not unc", `//server/../other`, "/other"},
+		{"unc dot share subpath not unc", `//server/./other`, "/server/other"},
+		{"unc conin component", `\\server\share\CONIN$\x`, "//server/share/CONIN$_/x"},
+		{"ads in path segment", `dir/file.txt:Zone.Identifier`, "dir/file.txtZone.Identifier"},
+		{"nul in path segment", "a/\x00/b", "a/file/b"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,6 +359,27 @@ func Test_removeInvalidCharacters(t *testing.T) {
 		})
 	}
 }
+func Test_lookupReservedDefused_MatchesReservedNames(t *testing.T) {
+	for _, r := range reservedNames {
+		want := r + "_"
+		for _, variant := range []string{r, strings.ToLower(r), strings.ToUpper(r)} {
+			got, ok := lookupReservedDefused(variant)
+			if !ok || got != want {
+				t.Errorf("lookupReservedDefused(%q) = (%q, %v), want (%q, true)", variant, got, ok, want)
+			}
+			if got := Clean(variant); got != want {
+				t.Errorf("Clean(%q) = %q, want %q", variant, got, want)
+			}
+			if got := Clean(variant + ".txt"); got != want+".txt" {
+				t.Errorf("Clean(%q) = %q, want %q", variant+".txt", got, want+".txt")
+			}
+			if IsClean(variant) {
+				t.Errorf("IsClean(%q) = true, want false", variant)
+			}
+		}
+	}
+}
+
 func BenchmarkClean(b *testing.B) {
 	cases := []string{
 		"simple.txt",
