@@ -84,7 +84,7 @@ Pathologize takes the **union of the restrictions across modern systems** and ap
 
 ### What it handles
 
-- **Invalid characters** — control characters and characters (`\ / : * ? " < > |`) that are illegal on one or more modern systems.
+- **Invalid characters** — control characters, ASCII DEL (`0x7F`), and characters (`\ / : * ? " < > |`) that are illegal on one or more modern systems.
 - **Invalid UTF-8** — malformed byte sequences are replaced with `U+FFFD`, since Windows and APFS require valid Unicode names.
 - **Reserved names** — device names such as `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9` (including the superscript variants `COM¹`–`COM³`, `LPT¹`–`LPT³`), and NTFS metadata names, including when they appear with an extension (e.g. `CON.txt`).
 - **Length limits** — truncation to the maximum safe length, without splitting a multi-byte UTF-8 character.
@@ -186,6 +186,35 @@ func main() {
 	fmt.Println(pathologize.IsClean("CON.."))     // false
 }
 ```
+
+### `Cleaner` — configure the rules
+
+The package-level functions use a zero-value `Cleaner`, so they behave exactly as before. Set only the fields you need to change:
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/spf13/pathologize"
+)
+
+func main() {
+	c := pathologize.Cleaner{
+		MaxLength:    240, // UTF-8 byte cap; <= 0 or > 255 means 255
+		Replacement:  "_", // replace invalid characters instead of stripping
+		DefaultName:  "_", // name used when nothing usable remains
+		PreserveCase: true, // "nul.txt" -> "nul_.txt"
+	}
+	fmt.Println(c.Clean("nul.txt"))                    // nul_.txt
+	fmt.Println(c.Clean(""))                           // _
+	fmt.Println(c.CleanPath("dir/NUL/notes?"))         // dir/NUL_/notes_
+	fmt.Println(c.Join("/srv/music", "../38 Special")) // /srv/music/38 Special
+}
+```
+
+`Cleaner` keeps the same guarantees for every configuration: `Clean` terminates, `IsClean(c.Clean(x))` is always true, and cleaning an already-cleaned name never changes it. `Replacement` is sanitized — invalid characters inside it are removed and invalid UTF-8 becomes `U+FFFD` — and both `Replacement` and `DefaultName` are capped so they cannot break the length limit or the fixpoint guarantee.
 
 ## Compatibility
 

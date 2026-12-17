@@ -48,9 +48,10 @@ func assertCleanComponent(t *testing.T, context, got string) {
 	}
 
 	// Invariant 5: no invalid characters in output
-	// Invalid characters are: control chars (<= 0x1F, including NUL) and \ / : * ? " < > |
+	// Invalid characters are: control chars (<= 0x1F), ASCII DEL (0x7F), and
+	// \ / : * ? " < > |
 	for _, r := range got {
-		if r <= 0x1F {
+		if r <= 0x1F || r == 0x7f {
 			t.Errorf("%s = %q contains control character %U", context, got, r)
 		}
 		if strings.ContainsRune(`\/:*?"<>|`, r) {
@@ -157,6 +158,9 @@ func FuzzClean(f *testing.F) {
 		"file.txt::$DATA",
 		"\x00",
 		"a\x00b",
+		"\x7f",
+		"a\x7fb",
+		"\x7fCON.txt",
 		".hidden",
 		"CLOC\u212A$",
 		"\u017FCREEN$",
@@ -197,6 +201,7 @@ func FuzzIsClean(f *testing.F) {
 		"foo.\u00a0",
 		"a:b",
 		"a\x00b",
+		"\x7f",
 		"\xff",
 		strings.Repeat("a", 255),
 		strings.Repeat("a", 256),
@@ -266,6 +271,7 @@ func FuzzCleanPath(f *testing.F) {
 		"//CON/NUL/AUX.txt",
 		"dir/file.txt:Zone.Identifier",
 		"a/\x00/b",
+		"a/\x7f/b",
 		"dir/" + strings.Repeat("😀", 70),
 		"a/\xff/b",
 		"C:/Users/" + strings.Repeat("日", 100),
@@ -383,6 +389,7 @@ func FuzzJoin(f *testing.F) {
 		"CON .txt",
 		"file.txt:Zone.Identifier",
 		"a/\x00/b",
+		"a\x7fb/CON.txt",
 		"a/\xff/b",
 		strings.Repeat("😀", 70),
 		"CON." + strings.Repeat("x", 251),
@@ -466,6 +473,198 @@ func FuzzJoinMulti(f *testing.F) {
 				continue
 			}
 			assertCleanComponent(t, "JoinMulti-seg", seg)
+		}
+	})
+}
+
+// FuzzCleaner verifies every documented Cleaner.Clean invariant for arbitrary
+// configurations: the pipeline terminates, the result is non-empty, valid
+// UTF-8, within the effective length cap, a fixpoint of Clean, and accepted by
+// IsClean.
+func FuzzCleaner(f *testing.F) {
+	type seed struct {
+		input       string
+		maxLen      int
+		replacement string
+		defaultName string
+		preserve    bool
+	}
+	seeds := []seed{
+		{"", 0, "", "", false},
+		{"CON.txt", 4, "_", "", false},
+		{"CON", 3, "", "", true},
+		{"nul.txt", 240, ".", "_", true},
+		{"\x7f/a", 3, "日", "CON", false},
+		{strings.Repeat("a", 300), 1, strings.Repeat("x", 300), "   ", true},
+		{"/", 255, ".", "", false},
+		{"a\x00b", 2, " ", "file", false},
+		{"\xff\xfe", 5, "\xff", "\x00", true},
+		{"CON", 1, "/", "NUL", true},
+		{"LPT1.tar.gz", 4, ":", "$Mft", false},
+		{strings.Repeat("/", 64), 240, "_", "_", true},
+		{"...", 7, " ", "CON.txt", true},
+	}
+	for _, s := range seeds {
+		f.Add(s.input, s.maxLen, s.replacement, s.defaultName, s.preserve)
+	}
+
+	f.Fuzz(func(t *testing.T, input string, maxLen int, replacement, defaultName string, preserveCase bool) {
+		c := Cleaner{
+			MaxLength:    maxLen,
+			Replacement:  replacement,
+			DefaultName:  defaultName,
+			PreserveCase: preserveCase,
+		}
+		out := c.Clean(input)
+
+		effective := c.effectiveMaxLength()
+		if effective < 1 || effective > maxLength {
+			t.Fatalf("effectiveMaxLength() = %d, want 1..%d", effective, maxLength)
+		}
+		if out == "" {
+			t.Errorf("Clean(%q) returned empty string", input)
+			return
+		}
+		if len(out) > effective {
+			t.Errorf("Clean(%q) = %q with len=%d > effective MaxLength=%d", input, out, len(out), effective)
+		}
+		if !utf8.ValidString(out) {
+			t.Errorf("Clean(%q) = %q which is not valid UTF-8", input, out)
+		}
+		if again := c.Clean(out); again != out {
+			t.Errorf("Clean is not a fixpoint for %q: Clean(%q) = %q", input, out, again)
+		}
+		if !c.IsClean(out) {
+			t.Errorf("Clean(%q) = %q but IsClean(%q) = false", input, out, out)
+		}
+		if out == "." || out == ".." {
+			t.Errorf("Clean(%q) = %q is a structural dot component", input, out)
+		}
+		for _, r := range out {
+			if r <= 0x1f || r == 0x7f {
+				t.Errorf("Clean(%q) = %q contains control character %U", input, out, r)
+			}
+			if strings.ContainsRune(`\/:*?"<>|`, r) {
+				t.Errorf("Clean(%q) = %q contains invalid character %q", input, out, r)
+			}
+		}
+		if strings.HasSuffix(out, ".") {
+			t.Errorf("Clean(%q) = %q has a trailing dot", input, out)
+		}
+		if first, _ := utf8.DecodeRuneInString(out); unicode.IsSpace(first) {
+			t.Errorf("Clean(%q) = %q has leading whitespace %U", input, out, first)
+		}
+		if last, _ := utf8.DecodeLastRuneInString(out); unicode.IsSpace(last) {
+			t.Errorf("Clean(%q) = %q has trailing whitespace %U", input, out, last)
+		}
+
+		// Termination: repeated application stays fixed within a few passes.
+		cur := out
+		for i := 0; i < 4; i++ {
+			cur = c.Clean(cur)
+			if cur != out {
+				t.Errorf("iterating Clean on %q produced %q after %d passes, want %q", input, cur, i+2, out)
+				break
+			}
+		}
+	})
+}
+
+// FuzzCleanerCleanPath verifies CleanPath under arbitrary Cleaner
+// configurations: idempotent, valid UTF-8, no stray separators or invalid
+// characters, and every cleaned segment accepted by c.IsClean.
+func FuzzCleanerCleanPath(f *testing.F) {
+	f.Add("a/CON.txt", 0, "", "", false)
+	f.Add(`C:\Users\CON..\file:ads`, 7, "_", "_", true)
+	f.Add("//server/share/../x", 3, ".", "CON", false)
+	f.Add("a/\x7f/b", 4, "日", "", true)
+	f.Add("../../etc/passwd", 1, "/", "NUL", false)
+	f.Add("CON."+strings.Repeat("x", 251), 240, "_", "_", true)
+
+	f.Fuzz(func(t *testing.T, input string, maxLen int, replacement, defaultName string, preserveCase bool) {
+		c := Cleaner{
+			MaxLength:    maxLen,
+			Replacement:  replacement,
+			DefaultName:  defaultName,
+			PreserveCase: preserveCase,
+		}
+		got := c.CleanPath(input)
+
+		if got == "" {
+			t.Errorf("CleanPath(%q) returned empty string", input)
+			return
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("CleanPath(%q) = %q which is not valid UTF-8", input, got)
+		}
+		if again := c.CleanPath(got); again != got {
+			t.Errorf("CleanPath is not idempotent: CleanPath(%q) = %q, but CleanPath(%q) = %q", input, got, got, again)
+		}
+		for _, r := range got {
+			if r <= 0x1f || r == 0x7f {
+				t.Errorf("CleanPath(%q) = %q contains control char %U", input, got, r)
+			}
+			if strings.ContainsRune(`\*?"<>|`, r) {
+				t.Errorf("CleanPath(%q) = %q contains invalid char %q", input, got, r)
+			}
+		}
+
+		rest := got
+		isUNC := false
+		if len(got) >= 2 && got[1] == ':' &&
+			('a' <= got[0] && got[0] <= 'z' || 'A' <= got[0] && got[0] <= 'Z') {
+			rest = got[2:]
+		} else if strings.HasPrefix(got, "//") {
+			isUNC = true
+			parts := strings.SplitN(got[2:], "/", 3)
+			if len(parts) < 2 {
+				t.Errorf("CleanPath(%q) = %q has malformed UNC prefix", input, got)
+				return
+			}
+			if !c.IsClean(parts[0]) {
+				t.Errorf("CleanPath(%q) = %q has unclean UNC host %q", input, got, parts[0])
+			}
+			if !c.IsClean(parts[1]) {
+				t.Errorf("CleanPath(%q) = %q has unclean UNC share %q", input, got, parts[1])
+			}
+			if len(parts) == 3 {
+				rest = "/" + parts[2]
+			} else {
+				rest = ""
+			}
+		}
+
+		if strings.ContainsRune(rest, ':') {
+			t.Errorf("CleanPath(%q) = %q has stray colon in rest %q", input, got, rest)
+		}
+		if strings.Contains(rest, "//") {
+			t.Errorf("CleanPath(%q) = %q has doubled slash in rest %q", input, got, rest)
+		}
+		if rest == "" || rest == "/" || rest == "." {
+			return
+		}
+
+		rooted := strings.HasPrefix(rest, "/")
+		seenNormal := false
+		for i, seg := range strings.Split(strings.TrimPrefix(rest, "/"), "/") {
+			if seg == "" {
+				t.Errorf("CleanPath(%q) = %q has empty segment at %d in %q", input, got, i, rest)
+				continue
+			}
+			if seg == "." {
+				t.Errorf("CleanPath(%q) = %q has non-standalone '.' segment in %q", input, got, rest)
+				continue
+			}
+			if seg == ".." {
+				if rooted || isUNC || seenNormal {
+					t.Errorf("CleanPath(%q) = %q has unexpected '..' segment at %d in %q", input, got, i, rest)
+				}
+				continue
+			}
+			seenNormal = true
+			if !c.IsClean(seg) {
+				t.Errorf("CleanPath(%q) = %q has unclean segment %q", input, got, seg)
+			}
 		}
 	})
 }
