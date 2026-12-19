@@ -20,6 +20,9 @@ func Test_IsClean(t *testing.T) {
 		{"clean with at", "image@2x.png", true},
 		{"clean with bang", "wow!.txt", true},
 		{"empty", "", false},
+		// Leading non-ASCII whitespace is whitespace, not a name character.
+		{"leading no-break space", "\u00a0foo", false},
+		{"leading en space", "\u2002foo", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -45,8 +48,8 @@ func Test_truncateFilename(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := truncate(tt.file); got != tt.want {
-				t.Errorf("truncate() = %v, want %v", got, tt.want)
+			if got := truncateN(tt.file, maxLength); got != tt.want {
+				t.Errorf("truncateN(%q, %d) = %v, want %v", tt.file, maxLength, got, tt.want)
 			}
 		})
 	}
@@ -89,7 +92,6 @@ func Test_removeReservedNames(t *testing.T) {
 		filename string
 		want     string
 	}{
-		{"empty", "", ""},
 		{"short", "foo", "foo"},
 		{"long", "foo.bar.baz", "foo.bar.baz"},
 		{"reserved", "CON", "CON_"},
@@ -128,8 +130,8 @@ func Test_removeReservedNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := defuseReservedName(tt.filename); got != tt.want {
-				t.Errorf("defuseReservedName() = %v, want %v", got, tt.want)
+			if got := Clean(tt.filename); got != tt.want {
+				t.Errorf("Clean() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -160,6 +162,9 @@ func Test_CleanFilename(t *testing.T) {
 		{"reserved with tab before extension", "CON\t.txt", "CON_.txt"},
 		{"reserved with space before multiple extensions", "CON .tar.gz", "CON_.tar.gz"},
 		{"superscript reserved with extension", "COM¹.txt", "COM¹_.txt"},
+		// A 5-byte name whose 2-byte character lands where the fixed-size
+		// reserved-name lookup expects a superscript must not be defused.
+		{"five byte non-reserved", "abc¡", "abc¡"},
 		{"leading dot", ".hidden", ".hidden"},
 		// truncation bypass: a long string ending with a non-space keeps spaces
 		// hidden from removeTrailing until truncation exposes them.
@@ -204,6 +209,10 @@ func Test_CleanFilename(t *testing.T) {
 		{"invalid utf8 fits at 255", strings.Repeat("a", 252) + "\xff", strings.Repeat("a", 252) + "\uFFFD"},
 		{"invalid utf8 overflows 255", strings.Repeat("a", 253) + "\xff", strings.Repeat("a", 253)},
 		{"invalid char before 255 lets tail fit", strings.Repeat("a", 253) + ":bc", strings.Repeat("a", 253) + "bc"},
+		// Invalid ASCII on either side of non-ASCII must be stripped from the
+		// rune-scanning path and the byte-scanning path alike.
+		{"invalid ascii before non-ascii", "a:日本語", "a日本語"},
+		{"invalid ascii after non-ascii", "日本語:bad", "日本語bad"},
 		{"unicode casefold kelvin reserved", "CLOC\u212A$", "CLOCK$_"},
 		{"unicode casefold long-s reserved", "\u017FCREEN$.txt", "SCREEN$_.txt"},
 	}
@@ -274,6 +283,20 @@ func Test_paths(t *testing.T) {
 		{"unc conin component", `\\server\share\CONIN$\x`, "//server/share/CONIN$_/x"},
 		{"ads in path segment", `dir/file.txt:Zone.Identifier`, "dir/file.txtZone.Identifier"},
 		{"nul in path segment", "a/\x00/b", "a/file/b"},
+		// Volume-only relative collapse: the whole relative path resolves to
+		// the volume's dot and must not be rebuilt segment by segment.
+		{"volume dotdot collapse", "C:a/..", "C:."},
+		{"volume dot trailing separator", "C:./", "C:."},
+		{"volume dotdot kept", "C:../foo", "C:../foo"},
+		// A leading ".." survives even when the separators are backslashes and
+		// the path is rebuilt for sanitization.
+		{"leading dotdot with backslash", `..\foo`, "../foo"},
+		{"leading dotdot with backslash dotdot", `..\..\foo`, "../../foo"},
+		// Non-ASCII whitespace still has to be trimmed out of a segment, and a
+		// reserved base must be recognized through it.
+		{"no-break space leading segment", "dir/\u00a0foo", "dir/foo"},
+		{"no-break space after trailing dot", "dir/foo.\u00a0", "dir/foo"},
+		{"no-break space before extension", "dir/CON\u00a0.txt", "dir/CON_.txt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -324,41 +347,6 @@ func Test_Join(t *testing.T) {
 	}
 }
 
-func Test_removeInvalidCharacters(t *testing.T) {
-	tests := []struct {
-		name     string
-		filename string
-		want     string
-	}{
-		{"empty", "", ""},
-		{"short", "foo", "foo"},
-		{"emoji", "👍", "👍"},
-		{"long", "foo.bar.baz", "foo.bar.baz"},
-		{"invalid", "foo/bar", "foobar"},
-		{"invalidx01", "\x01foo/bar", "foobar"},
-		{"invalid2", "foo\\bar", "foobar"},
-		{"invalid3", "foo:bar", "foobar"},
-		{"invalid4", "foo*bar", "foobar"},
-		{"invalid5", "foo?bar", "foobar"},
-		{"invalid6", "foo\"bar", "foobar"},
-		{"invalid7", "foo<bar", "foobar"},
-		{"invalid8", "foo>bar", "foobar"},
-		{"invalid9", "foo|bar", "foobar"},
-		{"invalid10", "foo/bar/baz", "foobarbaz"},
-		{"invalid11", "foo\\bar\\baz", "foobarbaz"},
-		{"invalid12", "foo:bar:baz", "foobarbaz"},
-		{"invalid13", "foo*bar*baz", "foobarbaz"},
-		{"valid@", "foo@bar", "foo@bar"},
-		{"valid!", "foo!bar", "foo!bar"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := removeInvalidRunes(tt.filename); got != tt.want {
-				t.Errorf("removeInvalidRunes() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
 func Test_lookupReservedDefused_MatchesReservedNames(t *testing.T) {
 	for _, r := range reservedNames {
 		want := r + "_"

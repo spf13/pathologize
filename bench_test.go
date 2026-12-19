@@ -104,3 +104,36 @@ func BenchmarkJoinMatrix(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkCleanerMatrix(b *testing.B) {
+	c := Cleaner{
+		MaxLength:    240,
+		Replacement:  "_",
+		DefaultName:  "_",
+		PreserveCase: true,
+	}
+	b.Run("CleanWindowsHostile", func(b *testing.B) {
+		b.ReportAllocs()
+		var s string
+		for i := 0; i < b.N; i++ {
+			s = c.Clean("  CON .txt:Zone.Identifier*<?>  ")
+		}
+		benchSink = s
+	})
+	b.Run("CleanPathHostile", func(b *testing.B) {
+		b.ReportAllocs()
+		var s string
+		for i := 0; i < b.N; i++ {
+			s = c.CleanPath(`C:\Users\dir:e*c?t<o>r|y\CON..\file.txt:Zone.Identifier`)
+		}
+		benchSink = s
+	})
+	b.Run("JoinWindowsHostile", func(b *testing.B) {
+		b.ReportAllocs()
+		var s string
+		for i := 0; i < b.N; i++ {
+			s = c.Join("/srv/uploads", `..\..\nul.txt`, `dir:bad\LPT1`)
+		}
+		benchSink = s
+	})
+}

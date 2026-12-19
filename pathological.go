@@ -48,7 +48,6 @@
 package pathologize
 
 import (
-	stdpath "path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -105,13 +104,6 @@ var (
 		'?': true, '"': true, '<': true, '>': true, '|': true,
 	}
 )
-
-// pathSeparator is the separator CleanPath and Join use to join
-// components. Output always uses the forward slash — accepted on every
-// modern OS — so results are stable across platforms. Windows backslash
-// separators in input are normalized to it; a backslash is never valid
-// inside a component (Clean strips it), so this is unambiguous.
-const pathSeparator = "/"
 
 // Cleaner configures how names are cleaned. Its zero value is exactly what the
 // package-level [Clean], [CleanPath], [IsClean], and [Join] use, so existing
@@ -185,6 +177,8 @@ func (c Cleaner) resolve() cleanerConfig {
 }
 
 // effectiveMaxLength resolves MaxLength to the byte cap actually enforced.
+// The returned cap is never greater than maxLength (255); every [maxLength]byte
+// stack buffer in the pipeline relies on that bound.
 func (c Cleaner) effectiveMaxLength() int {
 	if c.MaxLength <= 0 || c.MaxLength > maxLength {
 		return maxLength
@@ -281,10 +275,6 @@ func (c Cleaner) CleanPath(path string) string {
 
 func (cfg cleanerConfig) cleanPath(path string) string {
 	volume, rest, volChanged := cfg.splitVolume(path)
-	restChanged := strings.IndexByte(rest, '\\') >= 0
-	if restChanged {
-		rest = strings.ReplaceAll(rest, `\`, pathSeparator)
-	}
 	if rest == "" {
 		if volume == "" {
 			return "."
@@ -292,58 +282,123 @@ func (cfg cleanerConfig) cleanPath(path string) string {
 		return volume
 	}
 
-	cleaned := stdpath.Clean(rest)
-	if cleaned != rest {
-		restChanged = true
+	rooted := isPathSep(rest[0])
+	exact := true
+	expected := 0
+	if rooted {
+		expected = 1
+	}
+
+	var segBuf [16]string
+	segs := segBuf[:0]
+	for i := 0; i < len(rest); {
+		for i < len(rest) && isPathSep(rest[i]) {
+			if rest[i] == '\\' {
+				exact = false
+			}
+			i++
+		}
+		if i == len(rest) {
+			break
+		}
+		start := i
+		for i < len(rest) && !isPathSep(rest[i]) {
+			i++
+		}
+		seg := rest[start:i]
+		if seg == "." {
+			exact = false
+			continue
+		}
+		if seg == ".." {
+			if len(segs) > 0 && segs[len(segs)-1] != ".." {
+				segs = segs[:len(segs)-1]
+				exact = false
+				continue
+			}
+			if rooted {
+				exact = false
+				continue
+			}
+		}
+		if start != expected {
+			exact = false
+		}
+		segs = append(segs, seg)
+		expected = i + 1
+	}
+
+	if len(segs) == 0 {
+		if rooted {
+			if volume == "" {
+				return "/"
+			}
+			if exact && !volChanged && len(rest) == 1 {
+				return path
+			}
+			return volume + "/"
+		}
+		if volume == "" {
+			return "."
+		}
+		if !volChanged && rest == "." {
+			return path
+		}
+		return volume + "."
+	}
+
+	if isPathSep(rest[len(rest)-1]) {
+		exact = false
+	}
+
+	// Only a path that arrived exactly as written and carries an unchanged
+	// volume can be returned untouched, and then every segment before the
+	// first unclean one is already a fixpoint too. Finding that boundary up
+	// front turns the fully clean case into a bare return and keeps the
+	// length accounting off the fast path. Leading ".." segments belong to
+	// the lexical result, not to the cleaned suffix.
+	dirtyIdx := -1
+	if exact && !volChanged {
+		for k, seg := range segs {
+			if seg != ".." && !isCleanName(seg, cfg.maxLen) {
+				dirtyIdx = k
+				break
+			}
+		}
+		if dirtyIdx < 0 {
+			return path
+		}
+	}
+
+	totalLen := len(volume) + len(segs) - 1
+	if rooted {
+		totalLen++
+	}
+	for _, seg := range segs {
+		if len(seg) > cfg.maxLen {
+			totalLen += cfg.maxLen
+		} else {
+			totalLen += len(seg)
+		}
 	}
 
 	var b strings.Builder
-	dirty := false
-	segStart := 0
-	for {
-		rel := strings.IndexByte(cleaned[segStart:], '/')
-		var segEnd int
-		if rel < 0 {
-			segEnd = len(cleaned)
-		} else {
-			segEnd = segStart + rel
-		}
-
-		seg := cleaned[segStart:segEnd]
-		out := seg
-		if seg != "" && seg != "." && seg != ".." {
-			out = cfg.cleanName(seg)
-		}
-
-		if !dirty {
-			if out != seg {
-				dirty = true
-				b.Grow(len(volume) + len(cleaned) + 8)
-				b.WriteString(volume)
-				b.WriteString(cleaned[:segStart])
-				b.WriteString(out)
-			}
-		} else {
+	b.Grow(totalLen)
+	b.WriteString(volume)
+	if rooted {
+		b.WriteByte('/')
+	}
+	for k, seg := range segs {
+		if k > 0 {
 			b.WriteByte('/')
-			b.WriteString(out)
 		}
-
-		if rel < 0 {
-			break
+		if k < dirtyIdx || seg == ".." {
+			b.WriteString(seg)
+			continue
 		}
-		segStart = segEnd + 1
+		cfg.writeCleanName(&b, seg)
 	}
-
-	if dirty {
-		return b.String()
-	}
-	if volume == "" {
-		return cleaned
-	}
-	if !volChanged && !restChanged {
-		return path
-	}
-	return volume + cleaned
+	return b.String()
 }
 
 // splitVolume splits off a leading volume so it survives CleanPath
@@ -491,7 +546,7 @@ func (cfg cleanerConfig) writeSanitizedPart(b *strings.Builder, part string) {
 		if wrote {
 			b.WriteByte('/')
 		}
-		b.WriteString(cfg.cleanName(seg))
+		cfg.writeCleanName(b, seg)
 		wrote = true
 	}
 	if !wrote {
@@ -596,14 +651,6 @@ func (c Cleaner) Clean(filename string) string {
 	return c.config().cleanName(filename)
 }
 
-// cleanName cleans a single component and guarantees a non-empty result.
-func (cfg cleanerConfig) cleanName(filename string) string {
-	if cleaned := cfg.cleanLoop(filename); cleaned != "" {
-		return cleaned
-	}
-	return cfg.fallback
-}
-
 // cleanLoop runs the pipeline until it reaches a fixpoint. Termination: a pass
 // either shrinks the name (stripping, replacing, trimming, truncating) or
 // grows it exactly once, by appending an underscore to a reserved name — which
@@ -612,39 +659,165 @@ func (cfg cleanerConfig) cleanName(filename string) string {
 // can undo it and re-expose the reserved name.
 func (cfg cleanerConfig) cleanLoop(filename string) string {
 	for {
-		cleaned := cfg.cleanPass(filename)
-		if cleaned == filename {
+		cleaned, done := cfg.cleanPass(filename)
+		if done || cleaned == filename {
 			return cleaned
 		}
 		filename = cleaned
 	}
 }
 
+// cleanName cleans a single component and guarantees a non-empty result.
+func (cfg cleanerConfig) cleanName(filename string) string {
+	if cleaned := cfg.cleanLoop(filename); cleaned != "" {
+		return cleaned
+	}
+	return cfg.fallback
+}
+
 // cleanPass runs one pass of the cleaning pipeline. Order matters:
 // truncation must precede the semantic checks so they see the name that
 // will actually be used.
-func (cfg cleanerConfig) cleanPass(filename string) string {
-	filename = cfg.cleanRunesAndTruncate(filename)
+//
+// done=true is a promise, not a hint: the returned name is already a
+// fixpoint, so cleanLoop returns it without a second pass. Every branch that
+// can produce a name needing another pass (a defused reserved name squeezed
+// or truncated to fit MaxLength) reports done=false — and cleanNameSlow runs
+// the loop itself before reporting true. Getting this flag wrong would let a
+// reserved name leak through as a non-fixpoint.
+func (cfg cleanerConfig) cleanPass(filename string) (string, bool) {
+	maxLen := cfg.maxLen
+	limit := len(filename)
+	if limit > maxLen {
+		limit = maxLen
+	}
+	tbl := &invalidASCII
+	for i := 0; i < limit; i++ {
+		b := filename[i]
+		if b < utf8.RuneSelf {
+			if tbl[b] {
+				return cfg.cleanNameSlow(filename, i), true
+			}
+			continue
+		}
+		filename = cfg.cleanRunesNonASCII(filename, i)
+		return cfg.cleanAfterRunes(filename)
+	}
+	return cfg.cleanAfterRunes(filename[:limit])
+}
+
+func (cfg cleanerConfig) cleanAfterRunes(filename string) (string, bool) {
 	filename = trimName(filename)
 	if idx := strings.IndexByte(filename, '.'); idx < 0 {
 		return cfg.defuseName(filename)
 	} else if idx > 0 {
 		return cfg.defuseReservedBaseAt(filename, idx)
 	}
-	return filename
+	return filename, true
 }
 
-// cleanRunesAndTruncate fuses invalid-character handling (strip, or replace
-// per Replacement), invalid-UTF-8 replacement (U+FFFD), and maxLen rune-safe
-// truncation into a single pass. Because any rune beyond maxLen kept bytes is
-// discarded by truncation, scanning stops as soon as the output cannot accept
-// another rune — bounding both CPU time and buffer size to maxLen even for a
-// huge Replacement over a huge invalid input, and keeping already-clean
-// prefixes allocation-free.
-func (cfg cleanerConfig) cleanRunesAndTruncate(filename string) string {
+func (cfg cleanerConfig) writeCleanName(out *strings.Builder, filename string) {
 	maxLen := cfg.maxLen
-	repl := cfg.replacement
-	i := 0
+	limit := len(filename)
+	if limit > maxLen {
+		limit = maxLen
+	}
+	tbl := &invalidASCII
+	for i := 0; i < limit; i++ {
+		b := filename[i]
+		if b < utf8.RuneSelf {
+			if tbl[b] {
+				out.WriteString(cfg.cleanName(filename))
+				return
+			}
+			continue
+		}
+		out.WriteString(cfg.cleanName(filename))
+		return
+	}
+	s := trimName(filename[:limit])
+	if s == "" {
+		out.WriteString(cfg.fallback)
+		return
+	}
+	dotIdx := strings.IndexByte(s, '.')
+	if dotIdx < 0 {
+		defused, ok := lookupReservedDefused(s)
+		if !ok {
+			out.WriteString(s)
+			return
+		}
+		if cfg.preserveCase {
+			if len(s)+1 > cfg.maxLen {
+				out.WriteString(cfg.squeezeReserved(s))
+				return
+			}
+			out.WriteString(s)
+			out.WriteByte('_')
+			return
+		}
+		if len(defused) > cfg.maxLen {
+			out.WriteString(cfg.squeezeReserved(defused))
+			return
+		}
+		out.WriteString(defused)
+		return
+	}
+	if dotIdx > 0 {
+		trimmed := trimName(s[:dotIdx])
+		defused, ok := lookupReservedDefused(trimmed)
+		if !ok {
+			out.WriteString(s)
+			return
+		}
+		// A dotted base is always shorter than the cap: the dot itself sits
+		// inside the limit, so base+underscore fits and only the extension
+		// can overflow.
+		if cfg.preserveCase {
+			if len(trimmed)+1+len(s)-dotIdx > cfg.maxLen {
+				out.WriteString(cfg.cleanLoop(truncateN(trimmed+"_"+s[dotIdx:], cfg.maxLen)))
+				return
+			}
+			out.WriteString(trimmed)
+			out.WriteByte('_')
+			out.WriteString(s[dotIdx:])
+			return
+		}
+		if len(defused)+len(s)-dotIdx > cfg.maxLen {
+			out.WriteString(cfg.cleanLoop(truncateN(defused+s[dotIdx:], cfg.maxLen)))
+			return
+		}
+		out.WriteString(defused)
+		out.WriteString(s[dotIdx:])
+		return
+	}
+	out.WriteString(s)
+}
+
+// cleanNameSlow finishes a name whose first invalid byte is at i: it rebuilds
+// the name through the bounded stack buffer, then runs the same trim and
+// reserved-name finishing as every other pass. Returning done=true is correct
+// because a truncated or squeezed reserved name is already a fixpoint, and
+// the loop handles the rare candidate that still needs another pass.
+//
+// The stack buffer is [maxLength]byte only because cfg.maxLen is guaranteed
+// to be at most maxLength: effectiveMaxLength clamps every Cleaner.MaxLength
+// to that cap, so n stays within the buffer by construction.
+func (cfg cleanerConfig) cleanNameSlow(filename string, i int) string {
+	var buf [maxLength]byte
+	n := cfg.cleanBytesSlow(&buf, filename, i)
+	cleaned, done := cfg.cleanAfterRunes(string(buf[:n]))
+	if !done {
+		return cfg.cleanLoop(cleaned)
+	}
+	return cleaned
+}
+
+// cleanRunesNonASCII continues the zero-alloc prefix scan once a non-ASCII
+// byte is seen, falling back to cleanRunesSlow only if an invalid rune or
+// byte is encountered before maxLen.
+func (cfg cleanerConfig) cleanRunesNonASCII(filename string, i int) string {
+	maxLen := cfg.maxLen
 	for i < len(filename) {
 		if i == maxLen {
 			return filename[:maxLen]
@@ -652,28 +825,50 @@ func (cfg cleanerConfig) cleanRunesAndTruncate(filename string) string {
 		b := filename[i]
 		if b < utf8.RuneSelf {
 			if invalidASCII[b] {
-				break
+				return cfg.cleanRunesSlow(filename, i)
 			}
 			i++
 			continue
+		}
+		if b < 0xc2 || b > 0xf4 {
+			if i+3 > maxLen {
+				return filename[:i]
+			}
+			return cfg.cleanRunesSlow(filename, i)
 		}
 		r, size := utf8.DecodeRuneInString(filename[i:])
 		if r == utf8.RuneError && size == 1 {
 			if i+3 > maxLen {
 				return filename[:i]
 			}
-			break
+			return cfg.cleanRunesSlow(filename, i)
 		}
 		if i+size > maxLen {
 			return filename[:i]
 		}
 		i += size
 	}
-	if i == len(filename) {
-		return filename
-	}
+	return filename
+}
 
+func (cfg cleanerConfig) cleanRunesSlow(filename string, i int) string {
 	var buf [maxLength]byte
+	n := cfg.cleanBytesSlow(&buf, filename, i)
+	return string(buf[:n])
+}
+
+// cleanBytesSlow rebuilds a name starting at the first invalid byte i,
+// stripping or replacing invalid bytes per Replacement and replacing invalid
+// UTF-8 with U+FFFD, stopping as soon as the output cannot take another rune
+// so both CPU time and buffer use stay bounded by maxLen.
+//
+// Buffer invariant: buf must be at least maxLength bytes. cfg.maxLen is
+// always <= maxLength because effectiveMaxLength clamps every configured
+// MaxLength to that cap, so n never exceeds cap(buf) and the `n+size >
+// maxLen` guards keep runes from being split.
+func (cfg cleanerConfig) cleanBytesSlow(buf *[maxLength]byte, filename string, i int) int {
+	maxLen := cfg.maxLen
+	repl := cfg.replacement
 	n := copy(buf[:], filename[:i])
 loop:
 	for i < len(filename) && n < maxLen {
@@ -698,6 +893,17 @@ loop:
 			}
 			continue
 		}
+		if b < 0xc2 || b > 0xf4 {
+			if n+3 > maxLen {
+				break
+			}
+			buf[n] = 0xef
+			buf[n+1] = 0xbf
+			buf[n+2] = 0xbd
+			n += 3
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(filename[i:])
 		if r == utf8.RuneError && size == 1 {
 			if n+3 > maxLen {
@@ -716,113 +922,65 @@ loop:
 		n += copy(buf[n:], filename[i:i+size])
 		i += size
 	}
-	if n == 0 {
-		return ""
-	}
-	return string(buf[:n])
-}
-
-// cleanRunesAndTruncate runs the zero-value (package-level) configuration.
-func cleanRunesAndTruncate(filename string) string {
-	return cleanerConfig{maxLen: maxLength}.cleanRunesAndTruncate(filename)
+	return n
 }
 
 // defuseReservedBaseAt defuses a reserved name that appears as the base of a
-// filename before its first dot at dotIdx, e.g. "CON.txt" or "CON .txt". The
-// result always fits MaxLength: when the defused name would overflow, the
-// trailing extension is truncated; when even the base plus its underscore
-// cannot fit, the stem is shortened instead, so truncation can never turn a
-// defused name back into the reserved name it came from.
-func (cfg cleanerConfig) defuseReservedBaseAt(filename string, dotIdx int) string {
+// filename before its first dot at dotIdx, e.g. "CON.txt" or "CON .txt".
+// Callers pass a name already capped to MaxLength, so the dot sits inside that
+// cap (dotIdx <= MaxLength-1) and the trimmed base is at most dotIdx bytes:
+// the defused base always fits and only the extension can overflow. An
+// overflowing extension is truncated and reported done=false, since that
+// truncation can shave the defused base back down to the reserved name.
+func (cfg cleanerConfig) defuseReservedBaseAt(filename string, dotIdx int) (string, bool) {
 	// Trim the base before checking — e.g. "CON .txt" splits into base
 	// "CON " which would not otherwise match any reserved name.
 	trimmed := trimName(filename[:dotIdx])
 	defused, ok := lookupReservedDefused(trimmed)
 	if !ok {
-		return filename
+		return filename, true
 	}
 	if cfg.preserveCase {
 		defused = trimmed + "_"
 	}
-	if len(defused) > cfg.maxLen {
-		return cfg.squeezeReserved(defused)
-	}
+	// A dotted base is always shorter than the cap (the dot byte is inside
+	// it), so the defused base always fits; only the extension can overflow.
 	candidate := defused + filename[dotIdx:]
 	if len(candidate) > cfg.maxLen {
-		return truncateN(candidate, cfg.maxLen)
+		return truncateN(candidate, cfg.maxLen), false
 	}
-	return candidate
+	return candidate, true
 }
 
 // defuseName defuses a filename that is itself a reserved device name, keeping
 // the result within MaxLength.
-func (cfg cleanerConfig) defuseName(filename string) string {
+func (cfg cleanerConfig) defuseName(filename string) (string, bool) {
 	defused, ok := lookupReservedDefused(filename)
 	if !ok {
-		return filename
+		return filename, true
 	}
 	if cfg.preserveCase {
 		defused = filename + "_"
 	}
 	if len(defused) > cfg.maxLen {
-		return cfg.squeezeReserved(defused)
+		return cfg.squeezeReserved(defused), true
 	}
-	return defused
+	return defused, true
 }
 
-// squeezeReserved defuses a canonical defused name (which already ends in '_')
-// when that would not fit MaxLength: the stem is cut rune-safely so the
-// underscore still fits. No reserved name ends in '_', so the result is never
-// reserved and is at most MaxLength bytes.
-func (cfg cleanerConfig) squeezeReserved(defused string) string {
-	stem := strings.TrimSuffix(defused, "_")
+// squeezeReserved defuses a reserved name that would not fit MaxLength: the
+// stem is cut rune-safely so the appended underscore still fits. The defusing
+// underscore is optional, letting a caller holding a bare reserved name squeeze
+// it without building a temporary "base_"; no reserved name ends in '_', so
+// trimming one when present is exact. The result is never reserved and is at
+// most MaxLength bytes.
+func (cfg cleanerConfig) squeezeReserved(name string) string {
+	stem := strings.TrimSuffix(name, "_")
 	return truncateN(stem, cfg.maxLen-1) + "_"
 }
 
 func isInvalidCharacter(r rune) bool {
 	return r >= 0 && r < utf8.RuneSelf && invalidASCII[r]
-}
-
-// removeInvalidRunes strips characters not allowed in filenames and
-// replaces invalid UTF-8 sequences with U+FFFD, so the result is always
-// valid UTF-8 (Windows and APFS require valid Unicode names).
-func removeInvalidRunes(filename string) string {
-	i := 0
-	for i < len(filename) {
-		b := filename[i]
-		if b < utf8.RuneSelf {
-			if invalidASCII[b] {
-				break
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(filename[i:])
-		if r == utf8.RuneError && size == 1 {
-			break
-		}
-		i += size
-	}
-	if i == len(filename) {
-		return filename
-	}
-	var b strings.Builder
-	b.Grow(len(filename))
-	b.WriteString(filename[:i])
-	for _, r := range filename[i:] {
-		if isInvalidCharacter(r) {
-			continue
-		}
-		b.WriteRune(r) // invalid bytes decode as utf8.RuneError and are written as U+FFFD
-	}
-	return b.String()
-}
-
-// defuseReservedName appends an underscore to a name that exactly matches
-// a reserved device name (case-insensitively), making it unreserved. It is the
-// zero-value (package-level) form.
-func defuseReservedName(filename string) string {
-	return cleanerConfig{maxLen: maxLength}.defuseName(filename)
 }
 
 // lookupReservedDefused reports whether name matches a reserved device or
@@ -1049,9 +1207,4 @@ func truncateN(filename string, maxLen int) string {
 		end--
 	}
 	return filename[:end]
-}
-
-// truncate is truncateN at the package-level maximum length.
-func truncate(filename string) string {
-	return truncateN(filename, maxLength)
 }

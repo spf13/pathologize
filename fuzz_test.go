@@ -178,9 +178,27 @@ func FuzzClean(f *testing.F) {
 			t.Errorf("IsClean(%q) = %v, but Clean(%q) == %q", input, IsClean(input), input, got)
 		}
 
-		// Fused cleanRunesAndTruncate must match truncate(removeInvalidRunes(input)).
-		if fused, ref := cleanRunesAndTruncate(input), truncate(removeInvalidRunes(input)); fused != ref {
-			t.Errorf("cleanRunesAndTruncate(%q) = %q, want %q", input, fused, ref)
+		// cleanPass is the live single-pass production path: when it
+		// reports done, its result must already be exactly what Clean
+		// returns, clean, and a fixpoint. A wrong done flag would let a
+		// reserved or over-long name escape the loop.
+		cleaned, done := defaultConfig.cleanPass(input)
+		if done {
+			want := cleaned
+			if want == "" {
+				want = defaultConfig.fallback
+			}
+			if got != want {
+				t.Errorf("cleanPass(%q, done) = %q, but Clean(%q) = %q", input, cleaned, input, got)
+			}
+			if cleaned != "" {
+				if !IsClean(cleaned) {
+					t.Errorf("cleanPass(%q) reported done with unclean result %q", input, cleaned)
+				}
+				if again := Clean(cleaned); again != cleaned {
+					t.Errorf("cleanPass(%q) reported done with non-fixpoint %q (Clean = %q)", input, cleaned, again)
+				}
+			}
 		}
 	})
 }
@@ -566,6 +584,35 @@ func FuzzCleaner(f *testing.F) {
 				t.Errorf("iterating Clean on %q produced %q after %d passes, want %q", input, cur, i+2, out)
 				break
 			}
+		}
+
+		// cleanPass is the live single-pass production path: when it reports
+		// done, its result must already be exactly what Clean returns, clean,
+		// and a fixpoint. writeCleanName is the bounded form used while
+		// assembling a path, so it must reproduce Clean for every config.
+		cfg := c.config()
+		cleaned, done := cfg.cleanPass(input)
+		if done {
+			want := cleaned
+			if want == "" {
+				want = cfg.fallback
+			}
+			if out != want {
+				t.Errorf("cleanPass(%q, done) = %q, but Clean(%q) = %q", input, cleaned, input, out)
+			}
+			if cleaned != "" {
+				if !c.IsClean(cleaned) {
+					t.Errorf("cleanPass(%q) reported done with unclean result %q", input, cleaned)
+				}
+				if again := c.Clean(cleaned); again != cleaned {
+					t.Errorf("cleanPass(%q) reported done with non-fixpoint %q (Clean = %q)", input, cleaned, again)
+				}
+			}
+		}
+		var b strings.Builder
+		cfg.writeCleanName(&b, input)
+		if got := b.String(); got != out {
+			t.Errorf("writeCleanName(%q) = %q, but Clean(%q) = %q", input, got, input, out)
 		}
 	})
 }

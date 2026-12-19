@@ -113,9 +113,6 @@ func TestCleanerStripDEL(t *testing.T) {
 	if got := CleanPath("a\x7fb/c\x7fd"); got != "ab/cd" {
 		t.Errorf("CleanPath with DEL = %q, want %q", got, "ab/cd")
 	}
-	if got := removeInvalidRunes("a\x7fb"); got != "ab" {
-		t.Errorf("removeInvalidRunes with DEL = %q, want %q", got, "ab")
-	}
 	if got := (Cleaner{Replacement: "_"}).Clean("a\x7fb"); got != "a_b" {
 		t.Errorf("Replacement with DEL = %q, want %q", got, "a_b")
 	}
@@ -156,6 +153,7 @@ func TestCleanerMaxLength(t *testing.T) {
 		{"mixed rune boundary fits", 4, "a日", "a日"},
 		{"mixed rune boundary cuts", 3, "a日", "a"},
 		{"rune boundary mid string", 5, "日a日", "日a"},
+		{"invalid ascii before non-ascii overflow", 5, "a:日本語", "a日"},
 		{"superscript reserved truncated", 3, "COM¹", "COM"},
 		{"superscript reserved squeeze", 5, "COM¹", "COM_"},
 		{"superscript reserved fits", 6, "COM¹", "COM¹_"},
@@ -456,6 +454,452 @@ func TestCleanerIsCleanAgreement(t *testing.T) {
 			if got := c.IsClean(in); got != (out == in) {
 				t.Errorf("IsClean(%q) = %v with %+v, want %v (Clean = %q)", in, got, c, out == in, out)
 			}
+		}
+	}
+}
+
+// truncRunes shortens s to at most max bytes without splitting a rune.
+func truncRunes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+// wantReservedNoExt is an independent oracle for a name that is exactly a
+// reserved device name: truncation to the cap can leave a prefix that is no
+// longer reserved, and a defused name that does not fit is squeezed so its
+// underscore still fits.
+func wantReservedNoExt(name string, preserve bool, maxLen int) string {
+	prefix := name
+	if len(prefix) > maxLen {
+		prefix = prefix[:maxLen]
+	}
+	if !isReservedStrict(prefix) {
+		return prefix
+	}
+	defused := prefix + "_"
+	if !preserve {
+		defused = strings.ToUpper(prefix) + "_"
+	}
+	if len(defused) <= maxLen {
+		return defused
+	}
+	return truncRunes(strings.TrimSuffix(defused, "_"), maxLen-1) + "_"
+}
+
+// TestCleanerMaxLengthSmall pins exact output for every cap 1..9, where
+// truncation, trimming, replacement, and reserved defusing interact.
+func TestCleanerMaxLengthSmall(t *testing.T) {
+	tests := []struct {
+		max      int
+		repl     string
+		preserve bool
+		in       string
+		want     string
+	}{
+		{1, "", false, "CON", "C"},
+		{1, "", false, "CON.txt", "C"},
+		{1, "", false, "  .a.  ", "f"},
+		{1, "", false, "a:b", "a"},
+		{1, ".", false, "a:b", "a"},
+		{1, ".", false, "a b", "a"},
+		{1, ".", false, "/", "f"},
+		{1, " ", false, "a:b", "a"},
+		{1, " ", false, "a b", "a"},
+		{1, " ", false, "/", "f"},
+		{1, "", true, "con", "c"},
+		{1, "", true, "nul.txt", "n"},
+		{1, "", true, "COM¹", "C"},
+		{2, "", false, "CON", "CO"},
+		{2, "", false, "CON.txt", "CO"},
+		{2, "", false, "  .a.  ", "fi"},
+		{2, "", false, "a:b", "ab"},
+		{2, ".", false, "a:b", "a"},
+		{2, ".", false, "a b", "a"},
+		{2, ".", false, "/", "fi"},
+		{2, " ", false, "a:b", "a"},
+		{2, " ", false, "a b", "a"},
+		{2, " ", false, "/", "fi"},
+		{2, "", true, "con", "co"},
+		{2, "", true, "nul.txt", "nu"},
+		{2, "", true, "COM¹", "CO"},
+		{3, "", false, "CON", "CO_"},
+		{3, "", false, "CON.txt", "CO_"},
+		{3, "", false, "  .a.  ", "fil"},
+		{3, "", false, "a:b", "ab"},
+		{3, ".", false, "a:b", "a.b"},
+		{3, ".", false, "a b", "a b"},
+		{3, ".", false, "/", "fil"},
+		{3, " ", false, "a:b", "a b"},
+		{3, " ", false, "a b", "a b"},
+		{3, " ", false, "/", "fil"},
+		{3, "", true, "con", "co_"},
+		{3, "", true, "nul.txt", "nu_"},
+		{3, "", true, "COM¹", "COM"},
+		{4, "", false, "CON", "CON_"},
+		{4, "", false, "CON.txt", "CON_"},
+		{4, "", false, "  .a.  ", ".a"},
+		{4, "", false, "a:b", "ab"},
+		{4, ".", false, "a:b", "a.b"},
+		{4, ".", false, "a b", "a b"},
+		{4, ".", false, "/", "file"},
+		{4, " ", false, "a:b", "a b"},
+		{4, " ", false, "a b", "a b"},
+		{4, " ", false, "/", "file"},
+		{4, "", true, "con", "con_"},
+		{4, "", true, "nul.txt", "nul_"},
+		{4, "", true, "COM¹", "COM"},
+		{5, "", false, "CON", "CON_"},
+		{5, "", false, "CON.txt", "CON_"},
+		{5, "", false, "  .a.  ", ".a"},
+		{5, "", false, "a:b", "ab"},
+		{5, ".", false, "a:b", "a.b"},
+		{5, ".", false, "a b", "a b"},
+		{5, ".", false, "/", "file"},
+		{5, " ", false, "a:b", "a b"},
+		{5, " ", false, "a b", "a b"},
+		{5, " ", false, "/", "file"},
+		{5, "", true, "con", "con_"},
+		{5, "", true, "nul.txt", "nul_"},
+		{5, "", true, "COM¹", "COM_"},
+		{6, "", false, "CON", "CON_"},
+		{6, "", false, "CON.txt", "CON_.t"},
+		{6, "", false, "  .a.  ", ".a"},
+		{6, "", false, "a:b", "ab"},
+		{6, ".", false, "a:b", "a.b"},
+		{6, ".", false, "a b", "a b"},
+		{6, ".", false, "/", "file"},
+		{6, " ", false, "a:b", "a b"},
+		{6, " ", false, "a b", "a b"},
+		{6, " ", false, "/", "file"},
+		{6, "", true, "con", "con_"},
+		{6, "", true, "nul.txt", "nul_.t"},
+		{6, "", true, "COM¹", "COM¹_"},
+		{7, "", false, "CON", "CON_"},
+		{7, "", false, "CON.txt", "CON_.tx"},
+		{7, "", false, "  .a.  ", ".a"},
+		{7, "", false, "a:b", "ab"},
+		{7, ".", false, "a:b", "a.b"},
+		{7, ".", false, "a b", "a b"},
+		{7, ".", false, "/", "file"},
+		{7, " ", false, "a:b", "a b"},
+		{7, " ", false, "a b", "a b"},
+		{7, " ", false, "/", "file"},
+		{7, "", true, "con", "con_"},
+		{7, "", true, "nul.txt", "nul_.tx"},
+		{7, "", true, "COM¹", "COM¹_"},
+		{8, "", false, "CON", "CON_"},
+		{8, "", false, "CON.txt", "CON_.txt"},
+		{8, "", false, "  .a.  ", ".a"},
+		{8, "", false, "a:b", "ab"},
+		{8, ".", false, "a:b", "a.b"},
+		{8, ".", false, "a b", "a b"},
+		{8, ".", false, "/", "file"},
+		{8, " ", false, "a:b", "a b"},
+		{8, " ", false, "a b", "a b"},
+		{8, " ", false, "/", "file"},
+		{8, "", true, "con", "con_"},
+		{8, "", true, "nul.txt", "nul_.txt"},
+		{8, "", true, "COM¹", "COM¹_"},
+		{9, "", false, "CON", "CON_"},
+		{9, "", false, "CON.txt", "CON_.txt"},
+		{9, "", false, "  .a.  ", ".a"},
+		{9, "", false, "a:b", "ab"},
+		{9, ".", false, "a:b", "a.b"},
+		{9, ".", false, "a b", "a b"},
+		{9, ".", false, "/", "file"},
+		{9, " ", false, "a:b", "a b"},
+		{9, " ", false, "a b", "a b"},
+		{9, " ", false, "/", "file"},
+		{9, "", true, "con", "con_"},
+		{9, "", true, "nul.txt", "nul_.txt"},
+		{9, "", true, "COM¹", "COM¹_"},
+	}
+	for _, tt := range tests {
+		c := Cleaner{MaxLength: tt.max, Replacement: tt.repl, PreserveCase: tt.preserve}
+		got := c.Clean(tt.in)
+		if got != tt.want {
+			t.Errorf("Cleaner{MaxLength: %d, Replacement: %q, PreserveCase: %v}.Clean(%q) = %q, want %q",
+				tt.max, tt.repl, tt.preserve, tt.in, got, tt.want)
+		}
+		assertCleanerResult(t, c, "Clean", got)
+	}
+}
+
+// TestCleanerMaxLengthSweep checks every cap 1..256: outputs stay within the
+// clamp, satisfy every Clean invariant, and match the expected quick
+// behaviors (plain truncation, rune-safe truncation, reserved defusing).
+func TestCleanerMaxLengthSweep(t *testing.T) {
+	longASCII := strings.Repeat("a", 300)
+	longUnicode := strings.Repeat("日", 100)
+	for maxLen := 1; maxLen <= 256; maxLen++ {
+		cap := maxLen
+		if cap > maxLength {
+			cap = maxLength
+		}
+		for _, repl := range []string{"", ".", " "} {
+			for _, preserve := range []bool{false, true} {
+				c := Cleaner{MaxLength: maxLen, Replacement: repl, PreserveCase: preserve}
+				for _, in := range []string{
+					"abc", longASCII, longUnicode, "日本", "😀", "CON", "con",
+					"nul", "LPT1", "a:b", "/", "  notes.  ", "CON." + strings.Repeat("x", 251),
+				} {
+					got := c.Clean(in)
+					assertCleanerResult(t, c, "Clean", got)
+					if repl != "" {
+						continue
+					}
+					var want string
+					switch in {
+					case "abc":
+						want = truncRunes("abc", cap)
+					case longASCII:
+						want = strings.Repeat("a", cap)
+					case longUnicode, "日本":
+						want = truncRunes(in, cap)
+						if want == "" {
+							want = truncRunes(defaultName, cap)
+						}
+					case "😀":
+						if cap < len(in) {
+							want = truncRunes(defaultName, cap)
+						} else {
+							want = in
+						}
+					case "CON", "con", "nul", "LPT1":
+						want = wantReservedNoExt(in, preserve, cap)
+					case "a:b":
+						// Truncation happens before the scan, but once
+						// an invalid byte inside the cap is hit, the
+						// whole name is rebuilt (invalid bytes stripped)
+						// and only the output is capped.
+						p := strings.IndexFunc(in, isInvalidCharacter)
+						if p < cap {
+							want = truncRunes(strings.ReplaceAll(in, ":", ""), cap)
+						} else {
+							want = truncRunes(in, cap)
+						}
+					case "/":
+						want = truncRunes(defaultName, cap)
+					default:
+						continue
+					}
+					if got != want {
+						t.Fatalf("Cleaner{MaxLength: %d, PreserveCase: %v}.Clean(%q) = %q, want %q",
+							maxLen, preserve, in, got, want)
+					}
+				}
+			}
+		}
+		if maxLen > maxLength {
+			for _, in := range []string{"CON.txt", longASCII, longUnicode, "a:b"} {
+				if got, want := (Cleaner{MaxLength: maxLen}).Clean(in), Clean(in); got != want {
+					t.Fatalf("Cleaner{MaxLength: %d}.Clean(%q) = %q, default Clean = %q", maxLen, in, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestCleanerDotAndSpaceReplacement covers Replacement "." and " " with
+// leading/trailing dots and spaces, all-invalid inputs, and reserved names.
+func TestCleanerDotAndSpaceReplacement(t *testing.T) {
+	tests := []struct {
+		repl string
+		max  int
+		in   string
+		want string
+	}{
+		{".", 0, "/", "file"},
+		{".", 0, "///", "file"},
+		{".", 0, ".a/", ".a"},
+		{".", 0, "/a", ".a"},
+		{".", 0, "a/", "a"},
+		{".", 0, "CON/", "CON_"},
+		{".", 0, "a/b", "a.b"},
+		{".", 0, "a//b", "a..b"},
+		{".", 0, "  /  ", "file"},
+		{".", 0, "a: b:c", "a. b.c"},
+		{".", 0, "a:. b", "a.. b"},
+		{".", 0, "CON:a", "CON_.a"},
+		{".", 5, "a/b", "a.b"},
+		{".", 2, "a/b", "a"},
+		{" ", 0, "/", "file"},
+		{" ", 0, "///", "file"},
+		{" ", 0, " a/", "a"},
+		{" ", 0, "/a", "a"},
+		{" ", 0, "a/", "a"},
+		{" ", 0, "CON/", "CON_"},
+		{" ", 0, "a/b", "a b"},
+		{" ", 0, "a//b", "a  b"},
+		{" ", 0, "  /  ", "file"},
+		{" ", 0, "a: b:c", "a  b c"},
+		{" ", 0, "a:. b", "a . b"},
+		{" ", 0, "CON:txt", "CON txt"},
+		{" ", 5, "a/b", "a b"},
+		{" ", 2, "a/b", "a"},
+	}
+	for _, tt := range tests {
+		c := Cleaner{MaxLength: tt.max, Replacement: tt.repl}
+		got := c.Clean(tt.in)
+		if got != tt.want {
+			t.Errorf("Cleaner{MaxLength: %d, Replacement: %q}.Clean(%q) = %q, want %q",
+				tt.max, tt.repl, tt.in, got, tt.want)
+		}
+		assertCleanerResult(t, c, "Clean", got)
+	}
+}
+
+// TestCleanerReservedBaseMatrix covers every Windows reserved base with and
+// without extensions, invalid bytes, dots, and spaces.
+func TestCleanerReservedBaseMatrix(t *testing.T) {
+	bases := []string{"CON", "PRN", "AUX", "NUL"}
+	for i := 1; i <= 9; i++ {
+		bases = append(bases, "COM"+string(rune('0'+i)), "LPT"+string(rune('0'+i)))
+	}
+	for _, base := range bases {
+		lower := strings.ToLower(base)
+		for _, preserve := range []bool{false, true} {
+			defuse := func(name string) string {
+				if preserve {
+					return name + "_"
+				}
+				return strings.ToUpper(name) + "_"
+			}
+			tests := []struct{ in, want string }{
+				{base, defuse(base)},
+				{lower, defuse(lower)},
+				{base + ".txt", defuse(base) + ".txt"},
+				{lower + ".tar.gz", defuse(lower) + ".tar.gz"},
+				{base + " .txt", defuse(base) + ".txt"},
+				{base + ". x", defuse(base) + ". x"},
+				{base + ":x", base + "x"},
+				{base + ".txt\x00", defuse(base) + ".txt"},
+			}
+			c := Cleaner{PreserveCase: preserve}
+			for _, tt := range tests {
+				got := c.Clean(tt.in)
+				if got != tt.want {
+					t.Errorf("Cleaner{PreserveCase: %v}.Clean(%q) = %q, want %q", preserve, tt.in, got, tt.want)
+				}
+				assertCleanerResult(t, c, "Clean", got)
+			}
+		}
+	}
+}
+
+// TestCleanerReservedBaseTruncation combines reserved bases with small caps
+// and extensions: the defused name must always fit and never stay reserved.
+func TestCleanerReservedBaseTruncation(t *testing.T) {
+	bases := []string{"CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9"}
+	for _, maxLen := range []int{2, 3, 4, 5, 7, 254, 255, 256} {
+		for _, base := range bases {
+			for _, suffix := range []string{"", ".txt", ".tar.gz", ":zone", " .txt"} {
+				for _, preserve := range []bool{false, true} {
+					c := Cleaner{MaxLength: maxLen, PreserveCase: preserve}
+					in := base + suffix
+					got := c.Clean(in)
+					assertCleanerResult(t, c, "Clean", got)
+					stem := got
+					if idx := strings.IndexByte(got, '.'); idx >= 0 {
+						stem = got[:idx]
+					}
+					if isReservedStrict(strings.TrimFunc(stem, unicode.IsSpace)) {
+						t.Errorf("Cleaner{MaxLength: %d, PreserveCase: %v}.Clean(%q) = %q keeps reserved base %q",
+							maxLen, preserve, in, got, stem)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestCleanerInvalidByteTruncation pins the interaction between invalid
+// bytes, truncation, and reserved defusing on the slow rebuild path.
+func TestCleanerInvalidByteTruncation(t *testing.T) {
+	tests := []struct {
+		max  int
+		in   string
+		want string
+	}{
+		{5, "CON:.txt", "CON_"},
+		{5, "CON:\x00.txt", "CON_"},
+		{2, "\xc3(", "fi"},
+		{1, "\xc3a", "f"},
+		{4, "ab:\xc3d", "ab"},
+		{5, "ab:\xc3d", "ab\uFFFD"},
+		{6, "a\x7fCON.txt", "aCON.t"},
+	}
+	for _, tt := range tests {
+		c := Cleaner{MaxLength: tt.max}
+		got := c.Clean(tt.in)
+		if got != tt.want {
+			t.Errorf("Cleaner{MaxLength: %d}.Clean(%q) = %q, want %q", tt.max, tt.in, got, tt.want)
+		}
+		assertCleanerResult(t, c, "Clean", got)
+	}
+}
+
+// TestCleanerPathReservedTruncation drives the reserved-name squeeze and
+// truncation branches through CleanPath and Join (not just Clean).
+func TestCleanerPathReservedTruncation(t *testing.T) {
+	tests := []struct {
+		max      int
+		preserve bool
+		in       string
+		path     string
+		join     string
+	}{
+		{3, true, "con", "co_", "/root/co_"},
+		{3, false, "CON", "CO_", "/root/CO_"},
+		{3, true, "con.txt", "co_", "/root/co_"},
+		{6, true, "con.txt", "con_.t", "/root/con_.t"},
+		{5, false, "CON.txt", "CON_", "/root/CON_"},
+		// PreserveCase keeps the base's case, so base+underscore fits and only
+		// the extension overflows: the truncation leaves the dot to be trimmed
+		// away by the next pass.
+		{5, true, "con.txt", "con_", "/root/con_"},
+		{3, true, "con/path", "co_/pat", "/root/co_/pat"},
+	}
+	for _, tt := range tests {
+		c := Cleaner{MaxLength: tt.max, PreserveCase: tt.preserve}
+		if got := c.CleanPath(tt.in); got != tt.path {
+			t.Errorf("Cleaner{MaxLength: %d, PreserveCase: %v}.CleanPath(%q) = %q, want %q",
+				tt.max, tt.preserve, tt.in, got, tt.path)
+		}
+		if got := c.Join("/root", tt.in); got != tt.join {
+			t.Errorf("Cleaner{MaxLength: %d, PreserveCase: %v}.Join(%q) = %q, want %q",
+				tt.max, tt.preserve, tt.in, got, tt.join)
+		}
+	}
+}
+
+// TestCleanerPathEmptySegment covers a path segment that trims to nothing and
+// must fall back to the default name.
+func TestCleanerPathEmptySegment(t *testing.T) {
+	tests := []struct {
+		max  int
+		in   string
+		path string
+		join string
+	}{
+		{5, "  ", "file", "/root/file"},
+		{5, "a/  ", "a/file", "/root/a/file"},
+		{3, " . ", "fil", "/root/fil"},
+		{5, "/  /x", "/file/x", "/root/file/x"},
+	}
+	for _, tt := range tests {
+		c := Cleaner{MaxLength: tt.max}
+		if got := c.CleanPath(tt.in); got != tt.path {
+			t.Errorf("Cleaner{MaxLength: %d}.CleanPath(%q) = %q, want %q", tt.max, tt.in, got, tt.path)
+		}
+		if got := c.Join("/root", tt.in); got != tt.join {
+			t.Errorf("Cleaner{MaxLength: %d}.Join(%q) = %q, want %q", tt.max, tt.in, got, tt.join)
 		}
 	}
 }
