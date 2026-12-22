@@ -793,18 +793,28 @@ func TestCleanerReservedBaseMatrix(t *testing.T) {
 	}
 }
 
-// TestCleanerReservedBaseTruncation combines reserved bases with small caps
-// and extensions: the defused name must always fit and never stay reserved.
+// TestCleanerReservedBaseTruncation combines every reserved base, plus the
+// two Unicode-fold spellings, with small caps and extensions: the defused name
+// must always fit, never stay reserved, and match writeCleanName byte for byte.
 func TestCleanerReservedBaseTruncation(t *testing.T) {
-	bases := []string{"CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9"}
-	for _, maxLen := range []int{2, 3, 4, 5, 7, 254, 255, 256} {
-		for _, base := range bases {
+	bases := append([]string{"CLOC\u212A$", "\u017FCREEN$"}, reservedNames...)
+	for _, base := range bases {
+		// len(base)+2 cuts just after the defused dot, so the defused base
+		// fits while its extension overflows.
+		caps := append([]int{2, 3, 4, 5, 7, 254, 255, 256}, len(base)+2)
+		for _, maxLen := range caps {
 			for _, suffix := range []string{"", ".txt", ".tar.gz", ":zone", " .txt"} {
 				for _, preserve := range []bool{false, true} {
 					c := Cleaner{MaxLength: maxLen, PreserveCase: preserve}
 					in := base + suffix
 					got := c.Clean(in)
 					assertCleanerResult(t, c, "Clean", got)
+					var b strings.Builder
+					c.config().writeCleanName(&b, in)
+					if b.String() != got {
+						t.Errorf("Cleaner{MaxLength: %d, PreserveCase: %v}.writeCleanName(%q) = %q, Clean = %q",
+							maxLen, preserve, in, b.String(), got)
+					}
 					stem := got
 					if idx := strings.IndexByte(got, '.'); idx >= 0 {
 						stem = got[:idx]

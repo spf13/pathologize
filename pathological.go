@@ -930,8 +930,9 @@ loop:
 // Callers pass a name already capped to MaxLength, so the dot sits inside that
 // cap (dotIdx <= MaxLength-1) and the trimmed base is at most dotIdx bytes:
 // the defused base always fits and only the extension can overflow. An
-// overflowing extension is truncated and reported done=false, since that
-// truncation can shave the defused base back down to the reserved name.
+// overflowing extension is truncated and reported done=false: truncating the
+// candidate can leave it ending in a dot (MaxLength 5 turns "CON.txt" into
+// "CON_."), which the next pass trims to reach a fixpoint.
 func (cfg cleanerConfig) defuseReservedBaseAt(filename string, dotIdx int) (string, bool) {
 	// Trim the base before checking — e.g. "CON .txt" splits into base
 	// "CON " which would not otherwise match any reserved name.

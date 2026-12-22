@@ -12,10 +12,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.19 is the module floor; stable catches toolchain regressions early.
+        go: ['1.19', 'stable']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go }}
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+      # Bounded fuzzing keeps the differential oracles honest: FuzzCleaner
+      # checks writeCleanName/Clean parity, FuzzCleanerCleanPath checks
+      # CleanPath invariants.
+      - run: go test -run='^$' -fuzz='^FuzzCleaner$' -fuzztime=5s .
+      - run: go test -run='^$' -fuzz='^FuzzCleanerCleanPath$' -fuzztime=5s .
