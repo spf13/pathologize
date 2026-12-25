@@ -245,6 +245,7 @@ Pathologize is designed to slot into the rest of the spf13 Go stack:
 | **Afero** | A filesystem abstraction for testable, swappable storage | [afero.spf13.com](https://afero.spf13.com) |
 | **FileFlow** | Safe moves, copies, and renames — even across drives and file systems | [fileflow.spf13.com](https://fileflow.spf13.com) |
 | **Pathologize** | Portable file and path names that survive every OS and file system | [pathologize.spf13.com](https://pathologize.spf13.com) |
+| **Molt** | Signed self-updates for Go programs | [molt.spf13.com](https://molt.spf13.com) |
 
 ## License
 
